@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dots</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <h1 class="app-title">dots</h1>
+  </header>
+
+  <main class="app-main">
+    <section class="space-area" aria-label="空間エリア">
+      <div class="space-canvas" id="space-canvas">
+        <p class="space-placeholder">空間エリア（ここに体験の点が描かれます）</p>
+      </div>
+    </section>
+
+    <aside class="form-area" aria-label="登録フォーム">
+      <div class="form-frame">
+        <h2 class="form-title">体験を登録</h2>
+        <div class="form-slots">
+          <div class="form-slot">
+            <span class="slot-label">タイトル</span>
+            <div class="slot-placeholder"></div>
+          </div>
+          <div class="form-slot">
+            <span class="slot-label">日付</span>
+            <div class="slot-placeholder"></div>
+          </div>
+          <div class="form-slot">
+            <span class="slot-label">キーワード</span>
+            <div class="slot-placeholder"></div>
+          </div>
+          <div class="form-slot">
+            <span class="slot-label">軸</span>
+            <div class="slot-placeholder"></div>
+          </div>
+          <div class="form-slot">
+            <span class="slot-label">振り返り（3行）</span>
+            <div class="slot-placeholder slot-placeholder--tall"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>
