@@ -14,6 +14,11 @@
 
   <main class="app-main">
     <section class="space-area" aria-label="空間エリア">
+      <div id="reunion-banner" class="reunion-banner" role="status" aria-live="polite" hidden>
+        <p id="reunion-text" class="reunion-text"></p>
+        <button type="button" id="reunion-close-btn" class="reunion-close-btn" aria-label="通知を閉じる">×</button>
+      </div>
+
       <div class="space-canvas" id="space-canvas">
         <div class="space-controls" aria-label="空間の操作">
           <button type="button" id="zoom-in-btn" class="space-btn" aria-label="拡大">+</button>
@@ -21,6 +26,7 @@
           <button type="button" id="zoom-reset-btn" class="space-btn space-btn--text">リセット</button>
         </div>
         <svg id="space-svg" class="space-svg" role="img" aria-label="体験の点の空間">
+          <g id="space-links-layer"></g>
           <g id="space-dots-layer"></g>
         </svg>
         <p id="space-empty" class="space-placeholder" hidden>登録した体験の点がここに表示されます</p>
@@ -31,6 +37,14 @@
         <div id="detail-content" class="detail-content">
           <p class="detail-empty">点を選ぶと詳細が出ます</p>
         </div>
+      </div>
+
+      <div class="candidates-frame" id="candidates-panel" aria-label="線の候補">
+        <div class="list-header">
+          <h2 class="section-title">線の候補</h2>
+          <span id="candidate-count" class="dot-count">0件</span>
+        </div>
+        <div id="candidates-list" class="candidates-list"></div>
       </div>
     </section>
 

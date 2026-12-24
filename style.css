@@ -281,6 +281,166 @@ body {
   word-break: break-word;
 }
 
+.detail-links {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detail-link-item {
+  background-color: var(--slot-bg);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-link-target {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.detail-link-reason {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 再会通知バナー */
+.reunion-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background-color: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #78350f;
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.reunion-banner[hidden] {
+  display: none;
+}
+
+.reunion-text {
+  flex: 1;
+  word-break: break-word;
+}
+
+.reunion-close-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.reunion-close-btn:hover {
+  background-color: rgba(120, 53, 15, 0.1);
+}
+
+/* SVG 線（候補の破線・確定の実線） */
+.link-line {
+  fill: none;
+  cursor: pointer;
+  transition: stroke 0.15s ease, stroke-width 0.15s ease, opacity 0.15s ease;
+}
+
+.link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  cursor: pointer;
+}
+
+.link-line--candidate {
+  stroke: #9ca3af;
+  stroke-width: 1.8;
+  stroke-dasharray: 6 5;
+}
+
+.link-group:hover .link-line--candidate,
+.link-group.is-highlighted .link-line--candidate {
+  stroke: #d97706;
+  stroke-width: 2.8;
+}
+
+.link-line--confirmed {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.link-group:hover .link-line--confirmed,
+.link-group.is-highlighted .link-line--confirmed {
+  stroke: #0f172a;
+  stroke-width: 3.4;
+}
+
+/* 線の候補エリア */
+.candidates-frame {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.candidate-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background-color: var(--surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.candidate-card.is-highlighted {
+  border-color: #d97706;
+  background-color: #fffbeb;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.2);
+}
+
+.candidate-pair {
+  font-size: 0.92rem;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.candidate-shared {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.candidate-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.candidate-reason-input {
+  flex: 1 1 180px;
+  font-size: 0.84rem;
+  padding: 7px 10px;
+}
+
 /* 右側パネル（登録フォーム + 一覧） */
 .side-panel {
   display: flex;
@@ -772,7 +932,8 @@ body {
 
   .form-frame,
   .list-frame,
-  .detail-frame {
+  .detail-frame,
+  .candidates-frame {
     padding: 16px;
   }
 

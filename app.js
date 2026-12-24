@@ -1,6 +1,9 @@
 // dots アプリ（第2回: 登録フォーム・保存・一覧）
 
 const STORAGE_KEY = "dots-data";
+const LINKS_STORAGE_KEY = "dots-links";
+const REJECTED_STORAGE_KEY = "dots-rejected";
+const REUNION_STORAGE_KEY = "dots-reunion-shown";
 
 // 配置計算（力学シミュレーション）のパラメータ設定
 const LAYOUT_CONFIG = {
@@ -18,6 +21,9 @@ const LAYOUT_CONFIG = {
   // すべての点同士に働く斥力（近いほど強い）
   repulsionStrength: 28000,
   repulsionMaxForce: 40,
+  // 確定した線がある点同士の最も強い引力（目標距離は一番短く）
+  confirmedLinkDistance: 92,
+  confirmedLinkStrength: 0.18,
   // キーワードを2つ以上共有する点同士の強い引力（目標距離 短め）
   strongLinkDistance: 120,
   strongLinkStrength: 0.08,
@@ -56,8 +62,15 @@ const REFLECTION_LABELS = {
 };
 
 let dots = [];
+let links = [];
+let rejectedPairs = [];
+let reunionShownIds = [];
+let linkCandidates = [];
 let selectedKeywords = [];
 let selectedDotId = null;
+let selectedLinkId = null;
+let highlightedCandidateKey = null;
+let activeReunionMessage = "";
 let dotPositions = new Map();
 let viewBox = { x: -300, y: -220, w: 600, h: 440 };
 
@@ -86,6 +99,125 @@ function loadDots() {
 // localStorage に Dot の配列を保存する
 function saveDots(data) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+// 汎用 JSON 配列読み込みヘルパー
+function loadJsonArray(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.error(`${key} の読み込みに失敗しました:`, err);
+    return [];
+  }
+}
+
+// 確定した線（dots-links）の読み書き
+function loadLinks() {
+  return loadJsonArray(LINKS_STORAGE_KEY);
+}
+
+function saveLinks(data) {
+  localStorage.setItem(LINKS_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 却下ペア（dots-rejected）の読み書き
+function loadRejectedPairs() {
+  return loadJsonArray(REJECTED_STORAGE_KEY);
+}
+
+function saveRejectedPairs(data) {
+  localStorage.setItem(REJECTED_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 再会通知済みの点ID（dots-reunion-shown）の読み書き
+function loadReunionShownIds() {
+  return loadJsonArray(REUNION_STORAGE_KEY);
+}
+
+function saveReunionShownIds(data) {
+  localStorage.setItem(REUNION_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 2つの点IDから順序に依存しないペアキーを作る
+function makePairKey(idA, idB) {
+  return idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`;
+}
+
+// 2つの Dot が共有するキーワード一覧を返す
+function getSharedKeywords(dotA, dotB) {
+  const kwA = Array.isArray(dotA.keywords) ? dotA.keywords : [];
+  const kwB = Array.isArray(dotB.keywords) ? dotB.keywords : [];
+  if (kwA.length === 0 || kwB.length === 0) return [];
+  const setB = new Set(kwB);
+  const shared = [];
+  for (const kw of kwA) {
+    if (setB.has(kw) && !shared.includes(kw)) {
+      shared.push(kw);
+    }
+  }
+  return shared;
+}
+
+// 線の候補をデータから計算し直す（キーワード2つ以上共有、実線・却下済みは除外）
+function computeLinkCandidates(dotsData, linksData, rejectedData) {
+  const confirmedKeys = new Set(linksData.map((l) => makePairKey(l.dotAId, l.dotBId)));
+  const rejectedKeys = new Set(rejectedData.map((r) => makePairKey(r.dotAId, r.dotBId)));
+
+  const sortedDots = [...dotsData].sort((a, b) => {
+    const dateCompare = (a.date || "").localeCompare(b.date || "");
+    if (dateCompare !== 0) return dateCompare;
+    return (a.id || "").localeCompare(b.id || "");
+  });
+
+  const candidates = [];
+  for (let i = 0; i < sortedDots.length; i++) {
+    for (let j = i + 1; j < sortedDots.length; j++) {
+      const dotA = sortedDots[i];
+      const dotB = sortedDots[j];
+      const pairKey = makePairKey(dotA.id, dotB.id);
+      if (confirmedKeys.has(pairKey) || rejectedKeys.has(pairKey)) continue;
+
+      const sharedKeywords = getSharedKeywords(dotA, dotB);
+      if (sharedKeywords.length >= 2) {
+        candidates.push({
+          key: pairKey,
+          dotAId: dotA.id, // 日付（同日ならid）が古い方
+          dotBId: dotB.id, // 新しい方
+          sharedKeywords,
+        });
+      }
+    }
+  }
+  return candidates;
+}
+
+// 再会の判定: 線が1本もなく未通知の古い点に初めて候補が付いたとき、1件だけ通知する
+function detectReunion(candidates, dotsData, linksData, shownIds) {
+  const linkedDotIds = new Set();
+  for (const link of linksData) {
+    linkedDotIds.add(link.dotAId);
+    linkedDotIds.add(link.dotBId);
+  }
+  const shownSet = new Set(shownIds);
+  const dotMap = new Map(dotsData.map((d) => [d.id, d]));
+
+  for (const candidate of candidates) {
+    const oldDot = dotMap.get(candidate.dotAId);
+    const newDot = dotMap.get(candidate.dotBId);
+    if (!oldDot || !newDot) continue;
+    if (linkedDotIds.has(oldDot.id)) continue;
+    if (shownSet.has(oldDot.id)) continue;
+
+    return {
+      oldDot,
+      newDot,
+      sharedKeywords: candidate.sharedKeywords,
+    };
+  }
+  return null;
 }
 
 // 過去の Dot からキーワード使用回数を集計し、多い順で返す
@@ -467,7 +599,7 @@ function countCloseSharedAxes(dotA, dotB) {
 }
 
 // データから決定的な配置座標を計算する（乱数を使わず、位置は保存しない）
-function computeLayout(dotsData) {
+function computeLayout(dotsData, linksData = []) {
   const positions = new Map();
   if (!Array.isArray(dotsData) || dotsData.length === 0) {
     return positions;
@@ -482,6 +614,11 @@ function computeLayout(dotsData) {
     return positions;
   }
 
+  // 確定済みの線ペアを集合にして高速に判定する
+  const confirmedPairKeys = new Set(
+    (linksData || []).map((link) => makePairKey(link.dotAId, link.dotBId))
+  );
+
   // 初期位置: 件数とインデックスから決まる螺旋配置
   const nodes = sorted.map((dot, i) => {
     const angle = i * LAYOUT_CONFIG.initialAngleStep;
@@ -495,13 +632,14 @@ function computeLayout(dotsData) {
     };
   });
 
-  // ペアごとの関係（共有キーワード数・近い軸の数）を事前計算
+  // ペアごとの関係（確定線・共有キーワード数・近い軸の数）を事前計算
   const pairs = [];
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       pairs.push({
         i,
         j,
+        isConfirmedLink: confirmedPairKeys.has(makePairKey(sorted[i].id, sorted[j].id)),
         sharedKw: countSharedKeywords(sorted[i], sorted[j]),
         closeAxes: countCloseSharedAxes(sorted[i], sorted[j]),
       });
@@ -517,7 +655,7 @@ function computeLayout(dotsData) {
     fy.fill(0);
 
     for (let p = 0; p < pairs.length; p++) {
-      const { i, j, sharedKw, closeAxes } = pairs[p];
+      const { i, j, isConfirmedLink, sharedKw, closeAxes } = pairs[p];
       let dx = nodes[j].x - nodes[i].x;
       let dy = nodes[j].y - nodes[i].y;
       let distSq = dx * dx + dy * dy;
@@ -541,7 +679,17 @@ function computeLayout(dotsData) {
       fx[j] += ux * repForce;
       fy[j] += uy * repForce;
 
-      // 2. キーワード共有による引力
+      // 2. 確定した線がある点同士の最も強い引力（目標距離 一番短め）
+      if (isConfirmedLink) {
+        const pull =
+          (dist - LAYOUT_CONFIG.confirmedLinkDistance) * LAYOUT_CONFIG.confirmedLinkStrength;
+        fx[i] += ux * pull;
+        fy[i] += uy * pull;
+        fx[j] -= ux * pull;
+        fy[j] -= uy * pull;
+      }
+
+      // 3. キーワード共有による引力
       if (sharedKw >= 2) {
         const pull = (dist - LAYOUT_CONFIG.strongLinkDistance) * LAYOUT_CONFIG.strongLinkStrength;
         fx[i] += ux * pull;
@@ -556,7 +704,7 @@ function computeLayout(dotsData) {
         fy[j] -= uy * pull;
       }
 
-      // 3. 軸を共有し値が近い点同士のさらに弱い引力
+      // 4. 軸を共有し値が近い点同士のさらに弱い引力
       if (closeAxes > 0) {
         const strength =
           LAYOUT_CONFIG.axisLinkStrength * (1 + Math.min(closeAxes - 1, 2) * 0.25);
@@ -568,7 +716,7 @@ function computeLayout(dotsData) {
       }
     }
 
-    // 4. 中心への弱い引力 & 速度・位置の更新
+    // 5. 中心への弱い引力 & 速度・位置の更新
     for (let i = 0; i < n; i++) {
       const node = nodes[i];
       fx[i] -= node.x * LAYOUT_CONFIG.centerGravity;
@@ -762,9 +910,184 @@ function renderSpaceDots(svgEl, layerEl, emptyEl, onSelectDot) {
   }
 }
 
-// 選択中の Dot の詳細パネルを描画する
+// 空間エリアに SVG で候補線（破線）と確定線（実線）を描画する
+function renderSpaceLinks(layerEl, onClickCandidate, onClickConfirmedLink) {
+  layerEl.innerHTML = "";
+
+  // 候補の破線
+  for (const candidate of linkCandidates) {
+    const posA = dotPositions.get(candidate.dotAId);
+    const posB = dotPositions.get(candidate.dotBId);
+    if (!posA || !posB) continue;
+
+    const g = document.createElementNS(SVG_NS, "g");
+    const isHighlighted = candidate.key === highlightedCandidateKey;
+    g.setAttribute("class", isHighlighted ? "link-group is-highlighted" : "link-group");
+
+    const line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("class", "link-line link-line--candidate");
+    line.setAttribute("x1", posA.x.toFixed(2));
+    line.setAttribute("y1", posA.y.toFixed(2));
+    line.setAttribute("x2", posB.x.toFixed(2));
+    line.setAttribute("y2", posB.y.toFixed(2));
+
+    const hit = document.createElementNS(SVG_NS, "line");
+    hit.setAttribute("class", "link-hit");
+    hit.setAttribute("x1", posA.x.toFixed(2));
+    hit.setAttribute("y1", posA.y.toFixed(2));
+    hit.setAttribute("x2", posB.x.toFixed(2));
+    hit.setAttribute("y2", posB.y.toFixed(2));
+
+    g.appendChild(line);
+    g.appendChild(hit);
+    g.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClickCandidate(candidate.key);
+    });
+
+    layerEl.appendChild(g);
+  }
+
+  // 確定済みの実線
+  for (const link of links) {
+    const posA = dotPositions.get(link.dotAId);
+    const posB = dotPositions.get(link.dotBId);
+    if (!posA || !posB) continue;
+
+    const g = document.createElementNS(SVG_NS, "g");
+    const isHighlighted = link.id === selectedLinkId;
+    g.setAttribute("class", isHighlighted ? "link-group is-highlighted" : "link-group");
+
+    const line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("class", "link-line link-line--confirmed");
+    line.setAttribute("x1", posA.x.toFixed(2));
+    line.setAttribute("y1", posA.y.toFixed(2));
+    line.setAttribute("x2", posB.x.toFixed(2));
+    line.setAttribute("y2", posB.y.toFixed(2));
+
+    const hit = document.createElementNS(SVG_NS, "line");
+    hit.setAttribute("class", "link-hit");
+    hit.setAttribute("x1", posA.x.toFixed(2));
+    hit.setAttribute("y1", posA.y.toFixed(2));
+    hit.setAttribute("x2", posB.x.toFixed(2));
+    hit.setAttribute("y2", posB.y.toFixed(2));
+
+    g.appendChild(line);
+    g.appendChild(hit);
+    g.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClickConfirmedLink(link.id);
+    });
+
+    layerEl.appendChild(g);
+  }
+}
+
+// 線の候補エリアを描画する
+function renderCandidatesList(container, countEl, onConfirmLink, onRejectCandidate) {
+  container.innerHTML = "";
+  countEl.textContent = `${linkCandidates.length}件`;
+
+  if (linkCandidates.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "list-empty";
+    empty.textContent = "現在、線の候補はありません。";
+    container.appendChild(empty);
+    return;
+  }
+
+  const dotMap = new Map(dots.map((d) => [d.id, d]));
+
+  for (const candidate of linkCandidates) {
+    const dotA = dotMap.get(candidate.dotAId);
+    const dotB = dotMap.get(candidate.dotBId);
+    if (!dotA || !dotB) continue;
+
+    const card = document.createElement("div");
+    card.className =
+      candidate.key === highlightedCandidateKey
+        ? "candidate-card is-highlighted"
+        : "candidate-card";
+    card.dataset.candidateKey = candidate.key;
+
+    const pairTitle = document.createElement("p");
+    pairTitle.className = "candidate-pair";
+    pairTitle.textContent = `${dotA.title} ⇔ ${dotB.title}`;
+
+    const sharedText = document.createElement("p");
+    sharedText.className = "candidate-shared";
+    sharedText.textContent = `共有キーワード: ${candidate.sharedKeywords.join("・")}`;
+
+    const actions = document.createElement("div");
+    actions.className = "candidate-actions";
+
+    const reasonInput = document.createElement("input");
+    reasonInput.type = "text";
+    reasonInput.className = "text-input candidate-reason-input";
+    reasonInput.placeholder = "つながる理由（任意・1行）";
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "btn btn-primary";
+    confirmBtn.textContent = "線にする";
+    confirmBtn.addEventListener("click", () => {
+      onConfirmLink(candidate, reasonInput.value.trim());
+    });
+
+    const rejectBtn = document.createElement("button");
+    rejectBtn.type = "button";
+    rejectBtn.className = "btn btn-secondary";
+    rejectBtn.textContent = "却下";
+    rejectBtn.addEventListener("click", () => {
+      onRejectCandidate(candidate);
+    });
+
+    actions.appendChild(reasonInput);
+    actions.appendChild(confirmBtn);
+    actions.appendChild(rejectBtn);
+
+    card.appendChild(pairTitle);
+    card.appendChild(sharedText);
+    card.appendChild(actions);
+    container.appendChild(card);
+  }
+}
+
+// 選択中の Dot または確定線 の詳細パネルを描画する
 function renderDetailPanel(container) {
   container.innerHTML = "";
+
+  // 確定線をクリックした場合の表示
+  if (selectedLinkId) {
+    const link = links.find((l) => l.id === selectedLinkId);
+    if (link) {
+      const dotA = dots.find((d) => d.id === link.dotAId);
+      const dotB = dots.find((d) => d.id === link.dotBId);
+
+      const label = document.createElement("p");
+      label.className = "detail-section-label";
+      label.textContent = "確定した線";
+      container.appendChild(label);
+
+      const titleEl = document.createElement("h3");
+      titleEl.className = "detail-title";
+      titleEl.textContent = `${dotA ? dotA.title : "不明"} ⇔ ${dotB ? dotB.title : "不明"}`;
+      container.appendChild(titleEl);
+
+      const reasonSection = document.createElement("div");
+      const reasonLabel = document.createElement("p");
+      reasonLabel.className = "detail-section-label";
+      reasonLabel.textContent = "理由";
+      const reasonText = document.createElement("p");
+      reasonText.className = "detail-ref-text";
+      reasonText.textContent = link.reason ? link.reason : "（理由は未入力です）";
+      reasonSection.appendChild(reasonLabel);
+      reasonSection.appendChild(reasonText);
+      container.appendChild(reasonSection);
+      return;
+    }
+  }
+
   const dot = dots.find((d) => d.id === selectedDotId);
   if (!dot) {
     const empty = document.createElement("p");
@@ -857,6 +1180,41 @@ function renderDetailPanel(container) {
     }
     container.appendChild(refWrap);
   }
+
+  // つながっている確定線＋理由を表示
+  const connectedLinks = links.filter((l) => l.dotAId === dot.id || l.dotBId === dot.id);
+  if (connectedLinks.length > 0) {
+    const linkSection = document.createElement("div");
+    const linkLabel = document.createElement("p");
+    linkLabel.className = "detail-section-label";
+    linkLabel.textContent = "つながっている点";
+    const linkUl = document.createElement("ul");
+    linkUl.className = "detail-links";
+    const dotMap = new Map(dots.map((d) => [d.id, d]));
+
+    for (const link of connectedLinks) {
+      const otherId = link.dotAId === dot.id ? link.dotBId : link.dotAId;
+      const otherDot = dotMap.get(otherId);
+      const li = document.createElement("li");
+      li.className = "detail-link-item";
+
+      const targetEl = document.createElement("span");
+      targetEl.className = "detail-link-target";
+      targetEl.textContent = otherDot ? otherDot.title : "不明";
+
+      const reasonEl = document.createElement("span");
+      reasonEl.className = "detail-link-reason";
+      reasonEl.textContent = link.reason ? link.reason : "（理由は未入力です）";
+
+      li.appendChild(targetEl);
+      li.appendChild(reasonEl);
+      linkUl.appendChild(li);
+    }
+
+    linkSection.appendChild(linkLabel);
+    linkSection.appendChild(linkUl);
+    container.appendChild(linkSection);
+  }
 }
 
 // 初期化
@@ -881,12 +1239,18 @@ document.addEventListener("DOMContentLoaded", () => {
     dotsList: document.getElementById("dots-list"),
     dotCount: document.getElementById("dot-count"),
     spaceSvg: document.getElementById("space-svg"),
+    spaceLinksLayer: document.getElementById("space-links-layer"),
     spaceDotsLayer: document.getElementById("space-dots-layer"),
     spaceEmpty: document.getElementById("space-empty"),
     zoomInBtn: document.getElementById("zoom-in-btn"),
     zoomOutBtn: document.getElementById("zoom-out-btn"),
     zoomResetBtn: document.getElementById("zoom-reset-btn"),
     detailContent: document.getElementById("detail-content"),
+    candidatesList: document.getElementById("candidates-list"),
+    candidateCount: document.getElementById("candidate-count"),
+    reunionBanner: document.getElementById("reunion-banner"),
+    reunionText: document.getElementById("reunion-text"),
+    reunionCloseBtn: document.getElementById("reunion-close-btn"),
   };
 
   // 初期描画
@@ -895,20 +1259,125 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 保存済みデータの読み込み
   dots = loadDots();
+  links = loadLinks();
+  rejectedPairs = loadRejectedPairs();
+  reunionShownIds = loadReunionShownIds();
+
+  const renderReunionBanner = () => {
+    if (activeReunionMessage) {
+      elements.reunionText.textContent = activeReunionMessage;
+      elements.reunionBanner.hidden = false;
+    } else {
+      elements.reunionText.textContent = "";
+      elements.reunionBanner.hidden = true;
+    }
+  };
+
+  elements.reunionCloseBtn.addEventListener("click", () => {
+    activeReunionMessage = "";
+    renderReunionBanner();
+  });
+
+  const checkAndShowReunion = () => {
+    const reunion = detectReunion(linkCandidates, dots, links, reunionShownIds);
+    if (!reunion) return;
+    const kwText = reunion.sharedKeywords.map((kw) => `『${kw}』`).join("");
+    activeReunionMessage = `『${reunion.oldDot.title}』と『${reunion.newDot.title}』が、キーワード${kwText}で再会しました`;
+    reunionShownIds.push(reunion.oldDot.id);
+    saveReunionShownIds(reunionShownIds);
+    renderReunionBanner();
+  };
 
   const onSelectDot = (dotId) => {
     selectedDotId = dotId;
+    selectedLinkId = null;
+    renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
     renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
     renderDetailPanel(elements.detailContent);
   };
 
-  const refreshSpace = (fitView = false) => {
+  const onClickCandidateLine = (candidateKey) => {
+    highlightedCandidateKey = candidateKey;
+    renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
+    renderCandidatesList(
+      elements.candidatesList,
+      elements.candidateCount,
+      onConfirmLink,
+      onRejectCandidate
+    );
+    const card = elements.candidatesList.querySelector(
+      `[data-candidate-key="${CSS.escape(candidateKey)}"]`
+    );
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+
+  const onClickConfirmedLine = (linkId) => {
+    selectedLinkId = linkId;
+    selectedDotId = null;
+    renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
+    renderDetailPanel(elements.detailContent);
+  };
+
+  const onConfirmLink = (candidate, reason) => {
+    const newLink = {
+      id: generateId(),
+      dotAId: candidate.dotAId,
+      dotBId: candidate.dotBId,
+      reason,
+      createdAt: new Date().toISOString(),
+    };
+    links.push(newLink);
+    saveLinks(links);
+    if (highlightedCandidateKey === candidate.key) {
+      highlightedCandidateKey = null;
+    }
+    selectedLinkId = newLink.id;
+    selectedDotId = null;
+    refreshSpace(false, false);
+  };
+
+  const onRejectCandidate = (candidate) => {
+    rejectedPairs.push({
+      dotAId: candidate.dotAId,
+      dotBId: candidate.dotBId,
+    });
+    saveRejectedPairs(rejectedPairs);
+    if (highlightedCandidateKey === candidate.key) {
+      highlightedCandidateKey = null;
+    }
+    refreshSpace(false, false);
+  };
+
+  const refreshSpace = (fitView = false, checkReunion = false) => {
     if (selectedDotId && !dots.some((d) => d.id === selectedDotId)) {
       selectedDotId = null;
     }
-    dotPositions = computeLayout(dots);
+    if (selectedLinkId && !links.some((l) => l.id === selectedLinkId)) {
+      selectedLinkId = null;
+    }
+    linkCandidates = computeLinkCandidates(dots, links, rejectedPairs);
+    if (
+      highlightedCandidateKey &&
+      !linkCandidates.some((c) => c.key === highlightedCandidateKey)
+    ) {
+      highlightedCandidateKey = null;
+    }
+    if (checkReunion) {
+      checkAndShowReunion();
+    }
+    dotPositions = computeLayout(dots, links);
+    renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
     renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
     renderDetailPanel(elements.detailContent);
+    renderCandidatesList(
+      elements.candidatesList,
+      elements.candidateCount,
+      onConfirmLink,
+      onRejectCandidate
+    );
     if (fitView) {
       resetViewToFit(elements.spaceSvg);
     }
@@ -918,10 +1387,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const ok = confirm(`「${targetDot.title}」を削除しますか？`);
     if (!ok) return;
     dots = dots.filter((d) => d.id !== targetDot.id);
+    links = links.filter((l) => l.dotAId !== targetDot.id && l.dotBId !== targetDot.id);
+    rejectedPairs = rejectedPairs.filter(
+      (r) => r.dotAId !== targetDot.id && r.dotBId !== targetDot.id
+    );
     saveDots(dots);
+    saveLinks(links);
+    saveRejectedPairs(rejectedPairs);
     renderKeywords(elements.selectedKeywords, elements.keywordPool);
     renderDotsList(elements.dotsList, elements.dotCount, handleDelete);
-    refreshSpace(true);
+    refreshSpace(true, false);
   };
 
   const refreshViews = () => {
@@ -930,7 +1405,7 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   refreshViews();
-  refreshSpace(true);
+  refreshSpace(true, true);
 
   // 空間のズームボタン
   elements.zoomInBtn.addEventListener("click", () => zoomAt(elements.spaceSvg, 0.8));
@@ -956,7 +1431,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   elements.spaceSvg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest(".dot-node")) return;
+    if (e.target.closest(".dot-node") || e.target.closest(".link-group")) return;
     panState = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -999,10 +1474,19 @@ document.addEventListener("DOMContentLoaded", () => {
     panState = null;
 
     // ドラッグではなく背景をクリックした場合は選択を解除する
-    if (!wasDragged && !e.target.closest(".dot-node")) {
+    if (!wasDragged && !e.target.closest(".dot-node") && !e.target.closest(".link-group")) {
       selectedDotId = null;
+      selectedLinkId = null;
+      highlightedCandidateKey = null;
+      renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
       renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
       renderDetailPanel(elements.detailContent);
+      renderCandidatesList(
+        elements.candidatesList,
+        elements.candidateCount,
+        onConfirmLink,
+        onRejectCandidate
+      );
     }
   };
 
@@ -1069,6 +1553,6 @@ document.addEventListener("DOMContentLoaded", () => {
     saveDots(dots);
     resetForm(elements);
     refreshViews();
-    refreshSpace(true);
+    refreshSpace(true, true);
   });
 });
