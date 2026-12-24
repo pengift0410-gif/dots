@@ -19,32 +19,85 @@
       </div>
     </section>
 
-    <aside class="form-area" aria-label="登録フォーム">
-      <div class="form-frame">
-        <h2 class="form-title">体験を登録</h2>
-        <div class="form-slots">
-          <div class="form-slot">
-            <span class="slot-label">タイトル</span>
-            <div class="slot-placeholder"></div>
-          </div>
-          <div class="form-slot">
-            <span class="slot-label">日付</span>
-            <div class="slot-placeholder"></div>
-          </div>
-          <div class="form-slot">
-            <span class="slot-label">キーワード</span>
-            <div class="slot-placeholder"></div>
-          </div>
-          <div class="form-slot">
-            <span class="slot-label">軸</span>
-            <div class="slot-placeholder"></div>
-          </div>
-          <div class="form-slot">
-            <span class="slot-label">振り返り（3行）</span>
-            <div class="slot-placeholder slot-placeholder--tall"></div>
-          </div>
+    <aside class="side-panel">
+      <section class="form-area" aria-label="登録フォーム">
+        <div class="form-frame">
+          <h2 class="section-title">体験を登録</h2>
+          <form id="dot-form" class="dot-form" novalidate>
+            <div class="field">
+              <label class="field-label" for="dot-title">タイトル <span class="required">必須</span></label>
+              <input type="text" id="dot-title" class="text-input" placeholder="例: 陶芸のろくろ体験" />
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="dot-date">日付 <span class="required">必須</span></label>
+                <input type="date" id="dot-date" class="text-input" />
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="dot-place">場所 <span class="optional">任意</span></label>
+                <input type="text" id="dot-place" class="text-input" placeholder="例: 益子" />
+              </div>
+            </div>
+
+            <div class="field">
+              <span class="field-label">キーワード</span>
+              <div class="selected-keywords" id="selected-keywords" aria-label="選択中のキーワード"></div>
+
+              <div class="keyword-pool-wrap">
+                <p class="field-hint">よく使うキーワード（タップで追加・解除）</p>
+                <div class="keyword-pool" id="keyword-pool" aria-label="過去のキーワード一覧"></div>
+              </div>
+
+              <div class="keyword-add-row">
+                <input type="text" id="keyword-input" class="text-input" placeholder="新しいキーワードを入力" />
+                <button type="button" id="keyword-add-btn" class="btn btn-secondary">追加</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <span class="field-label">軸</span>
+                <span class="field-hint">目安は3つまで（チェックした軸だけ有効）</span>
+              </div>
+              <div class="axes-list" id="axes-list"></div>
+            </div>
+
+            <div class="field">
+              <span class="field-label">振り返り3行 <span class="optional">すべて任意</span></span>
+              <div class="reflection-group">
+                <label class="reflection-item">
+                  <span class="reflection-label">予想外だったこと</span>
+                  <textarea id="ref-unexpected" class="text-input text-area" rows="2"></textarea>
+                </label>
+                <label class="reflection-item">
+                  <span class="reflection-label">感覚で覚えたこと</span>
+                  <textarea id="ref-sensory" class="text-input text-area" rows="2"></textarea>
+                </label>
+                <label class="reflection-item">
+                  <span class="reflection-label">既存のテーマと似ていた構造</span>
+                  <textarea id="ref-structure" class="text-input text-area" rows="2"></textarea>
+                </label>
+              </div>
+            </div>
+
+            <p id="form-error" class="form-error" role="alert" hidden></p>
+
+            <button type="submit" class="btn btn-primary btn-block">保存する</button>
+          </form>
         </div>
-      </div>
+      </section>
+
+      <section class="list-area" aria-label="登録済み一覧">
+        <div class="list-frame">
+          <div class="list-header">
+            <h2 class="section-title">記録一覧</h2>
+            <span id="dot-count" class="dot-count">0件</span>
+          </div>
+          <div id="dots-list" class="dots-list"></div>
+        </div>
+      </section>
     </aside>
   </main>
 </body>
