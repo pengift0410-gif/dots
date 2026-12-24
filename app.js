@@ -2,6 +2,43 @@
 
 const STORAGE_KEY = "dots-data";
 
+// 配置計算（力学シミュレーション）のパラメータ設定
+const LAYOUT_CONFIG = {
+  // 反復回数・収束設定
+  iterations: 300,
+  step: 0.25,
+  damping: 0.82,
+  maxVelocity: 18,
+  // 初期螺旋配置（件数と順序から決定的に決める）
+  initialRadiusStep: 42,
+  initialAngleStep: 2.399963229728653, // 黄金角 (rad)
+  // 重なり防止の最小距離
+  minDistance: 84,
+  separationPasses: 8,
+  // すべての点同士に働く斥力（近いほど強い）
+  repulsionStrength: 28000,
+  repulsionMaxForce: 40,
+  // キーワードを2つ以上共有する点同士の強い引力（目標距離 短め）
+  strongLinkDistance: 120,
+  strongLinkStrength: 0.08,
+  // キーワードを1つだけ共有する点同士の弱い引力（目標距離 長め）
+  weakLinkDistance: 210,
+  weakLinkStrength: 0.025,
+  // 軸を共有し値が近い点同士のさらに弱い引力
+  axisCloseThreshold: 30,
+  axisLinkDistance: 250,
+  axisLinkStrength: 0.01,
+  // 全体が散らばりすぎないよう中心へ弱く引く力
+  centerGravity: 0.008,
+};
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const DOT_RADIUS = 10;
+const VIEW_PADDING = 90;
+const MIN_VIEW_WIDTH = 160;
+const MAX_VIEW_WIDTH = 6000;
+const DRAG_THRESHOLD_PX = 4;
+
 const AXES = [
   { name: "抽象・知性 ↔ 身体・素材", left: "抽象・知性", right: "身体・素材" },
   { name: "普段の武器が通用する ↔ 通用しない", left: "普段の武器が通用する", right: "通用しない" },
@@ -20,6 +57,9 @@ const REFLECTION_LABELS = {
 
 let dots = [];
 let selectedKeywords = [];
+let selectedDotId = null;
+let dotPositions = new Map();
+let viewBox = { x: -300, y: -220, w: 600, h: 440 };
 
 // 今日の日付をローカルタイムの YYYY-MM-DD で返す
 function getTodayString() {
@@ -397,6 +437,428 @@ function generateId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// 2つの Dot が共有するキーワード数を返す
+function countSharedKeywords(dotA, dotB) {
+  const kwA = Array.isArray(dotA.keywords) ? dotA.keywords : [];
+  const kwB = Array.isArray(dotB.keywords) ? dotB.keywords : [];
+  if (kwA.length === 0 || kwB.length === 0) return 0;
+  const setB = new Set(kwB);
+  let count = 0;
+  for (const kw of kwA) {
+    if (setB.has(kw)) count += 1;
+  }
+  return count;
+}
+
+// 2つの Dot が共有し、値が近い軸の数を返す
+function countCloseSharedAxes(dotA, dotB) {
+  const axesA = dotA.axes;
+  const axesB = dotB.axes;
+  if (!axesA || !axesB) return 0;
+  let count = 0;
+  for (const axisName of Object.keys(axesA)) {
+    if (!Object.prototype.hasOwnProperty.call(axesB, axisName)) continue;
+    const diff = Math.abs(Number(axesA[axisName]) - Number(axesB[axisName]));
+    if (diff <= LAYOUT_CONFIG.axisCloseThreshold) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+// データから決定的な配置座標を計算する（乱数を使わず、位置は保存しない）
+function computeLayout(dotsData) {
+  const positions = new Map();
+  if (!Array.isArray(dotsData) || dotsData.length === 0) {
+    return positions;
+  }
+
+  // 入力順の揺れに影響されないよう ID 順で決める
+  const sorted = [...dotsData].sort((a, b) => (a.id || "").localeCompare(b.id || ""));
+  const n = sorted.length;
+
+  if (n === 1) {
+    positions.set(sorted[0].id, { x: 0, y: 0 });
+    return positions;
+  }
+
+  // 初期位置: 件数とインデックスから決まる螺旋配置
+  const nodes = sorted.map((dot, i) => {
+    const angle = i * LAYOUT_CONFIG.initialAngleStep;
+    const radius = LAYOUT_CONFIG.initialRadiusStep * Math.sqrt(i + 1);
+    return {
+      id: dot.id,
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+      vx: 0,
+      vy: 0,
+    };
+  });
+
+  // ペアごとの関係（共有キーワード数・近い軸の数）を事前計算
+  const pairs = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      pairs.push({
+        i,
+        j,
+        sharedKw: countSharedKeywords(sorted[i], sorted[j]),
+        closeAxes: countCloseSharedAxes(sorted[i], sorted[j]),
+      });
+    }
+  }
+
+  const fx = new Float64Array(n);
+  const fy = new Float64Array(n);
+
+  // 固定回数の反復で静止させる
+  for (let iter = 0; iter < LAYOUT_CONFIG.iterations; iter++) {
+    fx.fill(0);
+    fy.fill(0);
+
+    for (let p = 0; p < pairs.length; p++) {
+      const { i, j, sharedKw, closeAxes } = pairs[p];
+      let dx = nodes[j].x - nodes[i].x;
+      let dy = nodes[j].y - nodes[i].y;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 0.0001) {
+        const fallbackAngle = i * 1.618 + j;
+        dx = Math.cos(fallbackAngle) * 0.01;
+        dy = Math.sin(fallbackAngle) * 0.01;
+        distSq = dx * dx + dy * dy;
+      }
+      const dist = Math.sqrt(distSq);
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      // 1. 全点間の斥力（近いほど強い）
+      const repForce = Math.min(
+        LAYOUT_CONFIG.repulsionStrength / distSq,
+        LAYOUT_CONFIG.repulsionMaxForce
+      );
+      fx[i] -= ux * repForce;
+      fy[i] -= uy * repForce;
+      fx[j] += ux * repForce;
+      fy[j] += uy * repForce;
+
+      // 2. キーワード共有による引力
+      if (sharedKw >= 2) {
+        const pull = (dist - LAYOUT_CONFIG.strongLinkDistance) * LAYOUT_CONFIG.strongLinkStrength;
+        fx[i] += ux * pull;
+        fy[i] += uy * pull;
+        fx[j] -= ux * pull;
+        fy[j] -= uy * pull;
+      } else if (sharedKw === 1) {
+        const pull = (dist - LAYOUT_CONFIG.weakLinkDistance) * LAYOUT_CONFIG.weakLinkStrength;
+        fx[i] += ux * pull;
+        fy[i] += uy * pull;
+        fx[j] -= ux * pull;
+        fy[j] -= uy * pull;
+      }
+
+      // 3. 軸を共有し値が近い点同士のさらに弱い引力
+      if (closeAxes > 0) {
+        const strength =
+          LAYOUT_CONFIG.axisLinkStrength * (1 + Math.min(closeAxes - 1, 2) * 0.25);
+        const pull = (dist - LAYOUT_CONFIG.axisLinkDistance) * strength;
+        fx[i] += ux * pull;
+        fy[i] += uy * pull;
+        fx[j] -= ux * pull;
+        fy[j] -= uy * pull;
+      }
+    }
+
+    // 4. 中心への弱い引力 & 速度・位置の更新
+    for (let i = 0; i < n; i++) {
+      const node = nodes[i];
+      fx[i] -= node.x * LAYOUT_CONFIG.centerGravity;
+      fy[i] -= node.y * LAYOUT_CONFIG.centerGravity;
+
+      node.vx = (node.vx + fx[i] * LAYOUT_CONFIG.step) * LAYOUT_CONFIG.damping;
+      node.vy = (node.vy + fy[i] * LAYOUT_CONFIG.step) * LAYOUT_CONFIG.damping;
+
+      const speed = Math.sqrt(node.vx * node.vx + node.vy * node.vy);
+      if (speed > LAYOUT_CONFIG.maxVelocity) {
+        const scale = LAYOUT_CONFIG.maxVelocity / speed;
+        node.vx *= scale;
+        node.vy *= scale;
+      }
+
+      node.x += node.vx;
+      node.y += node.vy;
+    }
+
+    // 最小距離を保つ
+    enforceMinDistance(nodes, LAYOUT_CONFIG.minDistance);
+  }
+
+  // 最終的な重なり解消パス
+  for (let pass = 0; pass < LAYOUT_CONFIG.separationPasses; pass++) {
+    if (!enforceMinDistance(nodes, LAYOUT_CONFIG.minDistance)) break;
+  }
+
+  // 重心を原点 (0, 0) に揃える
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += nodes[i].x;
+    sumY += nodes[i].y;
+  }
+  const cx = sumX / n;
+  const cy = sumY / n;
+
+  for (let i = 0; i < n; i++) {
+    positions.set(nodes[i].id, {
+      x: nodes[i].x - cx,
+      y: nodes[i].y - cy,
+    });
+  }
+
+  return positions;
+}
+
+// 点同士が minDistance 未満に近づいたら押し離す
+function enforceMinDistance(nodes, minDistance) {
+  let moved = false;
+  const n = nodes.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      let dx = nodes[j].x - nodes[i].x;
+      let dy = nodes[j].y - nodes[i].y;
+      let dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < minDistance) {
+        if (dist < 0.0001) {
+          const fallbackAngle = i * 1.618 + j;
+          dx = Math.cos(fallbackAngle);
+          dy = Math.sin(fallbackAngle);
+          dist = 1;
+        }
+        const push = (minDistance - dist) * 0.5;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        nodes[i].x -= ux * push;
+        nodes[i].y -= uy * push;
+        nodes[j].x += ux * push;
+        nodes[j].y += uy * push;
+        moved = true;
+      }
+    }
+  }
+  return moved;
+}
+
+// viewBox 属性を SVG に反映する
+function applyViewBox(svgEl) {
+  svgEl.setAttribute(
+    "viewBox",
+    `${viewBox.x.toFixed(2)} ${viewBox.y.toFixed(2)} ${viewBox.w.toFixed(2)} ${viewBox.h.toFixed(2)}`
+  );
+}
+
+// すべての点が画面内に収まる viewBox を計算して反映する
+function resetViewToFit(svgEl) {
+  const rect = svgEl.getBoundingClientRect();
+  const aspect = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 4 / 3;
+
+  if (dotPositions.size === 0) {
+    const h = 400;
+    const w = h * aspect;
+    viewBox = { x: -w / 2, y: -h / 2, w, h };
+    applyViewBox(svgEl);
+    return;
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const pos of dotPositions.values()) {
+    if (pos.x < minX) minX = pos.x;
+    if (pos.x > maxX) maxX = pos.x;
+    if (pos.y < minY) minY = pos.y;
+    if (pos.y > maxY) maxY = pos.y;
+  }
+
+  const contentW = Math.max(maxX - minX + VIEW_PADDING * 2, 320);
+  const contentH = Math.max(maxY - minY + VIEW_PADDING * 2, 240);
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+
+  let w = contentW;
+  let h = contentH;
+  if (w / h > aspect) {
+    h = w / aspect;
+  } else {
+    w = h * aspect;
+  }
+
+  viewBox = {
+    x: centerX - w / 2,
+    y: centerY - h / 2,
+    w,
+    h,
+  };
+  applyViewBox(svgEl);
+}
+
+// 指定した SVG 座標を中心に拡大・縮小する
+function zoomAt(svgEl, factor, normX = 0.5, normY = 0.5) {
+  const newW = Math.min(MAX_VIEW_WIDTH, Math.max(MIN_VIEW_WIDTH, viewBox.w * factor));
+  const actualFactor = newW / viewBox.w;
+  const newH = viewBox.h * actualFactor;
+
+  const anchorX = viewBox.x + viewBox.w * normX;
+  const anchorY = viewBox.y + viewBox.h * normY;
+
+  viewBox = {
+    x: anchorX - newW * normX,
+    y: anchorY - newH * normY,
+    w: newW,
+    h: newH,
+  };
+  applyViewBox(svgEl);
+}
+
+// 空間エリアに SVG で点を描画する
+function renderSpaceDots(svgEl, layerEl, emptyEl, onSelectDot) {
+  layerEl.innerHTML = "";
+  const hasDots = dots.length > 0;
+  emptyEl.hidden = hasDots;
+  if (!hasDots) return;
+
+  for (const dot of dots) {
+    const pos = dotPositions.get(dot.id);
+    if (!pos) continue;
+
+    const g = document.createElementNS(SVG_NS, "g");
+    g.setAttribute("class", dot.id === selectedDotId ? "dot-node is-selected" : "dot-node");
+    g.setAttribute("transform", `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`);
+    g.dataset.dotId = dot.id;
+
+    const halo = document.createElementNS(SVG_NS, "circle");
+    halo.setAttribute("class", "dot-node-halo");
+    halo.setAttribute("r", String(DOT_RADIUS + 6));
+
+    const circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("class", "dot-node-circle");
+    circle.setAttribute("r", String(DOT_RADIUS));
+
+    const label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("class", "dot-node-label");
+    label.setAttribute("y", String(DOT_RADIUS + 16));
+    label.textContent = dot.title || "";
+
+    g.appendChild(halo);
+    g.appendChild(circle);
+    g.appendChild(label);
+
+    g.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onSelectDot(dot.id);
+    });
+
+    layerEl.appendChild(g);
+  }
+}
+
+// 選択中の Dot の詳細パネルを描画する
+function renderDetailPanel(container) {
+  container.innerHTML = "";
+  const dot = dots.find((d) => d.id === selectedDotId);
+  if (!dot) {
+    const empty = document.createElement("p");
+    empty.className = "detail-empty";
+    empty.textContent = "点を選ぶと詳細が出ます";
+    container.appendChild(empty);
+    return;
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "detail-meta";
+  const dateSpan = document.createElement("span");
+  dateSpan.textContent = dot.date || "";
+  meta.appendChild(dateSpan);
+  if (dot.place) {
+    const placeSpan = document.createElement("span");
+    placeSpan.textContent = dot.place;
+    meta.appendChild(placeSpan);
+  }
+  container.appendChild(meta);
+
+  const titleEl = document.createElement("h3");
+  titleEl.className = "detail-title";
+  titleEl.textContent = dot.title || "";
+  container.appendChild(titleEl);
+
+  if (Array.isArray(dot.keywords) && dot.keywords.length > 0) {
+    const kwSection = document.createElement("div");
+    const kwLabel = document.createElement("p");
+    kwLabel.className = "detail-section-label";
+    kwLabel.textContent = "キーワード";
+    const kwWrap = document.createElement("div");
+    kwWrap.className = "detail-keywords";
+    for (const kw of dot.keywords) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = kw;
+      kwWrap.appendChild(chip);
+    }
+    kwSection.appendChild(kwLabel);
+    kwSection.appendChild(kwWrap);
+    container.appendChild(kwSection);
+  }
+
+  const axesEntries = dot.axes ? Object.entries(dot.axes) : [];
+  if (axesEntries.length > 0) {
+    const axesSection = document.createElement("div");
+    const axesLabel = document.createElement("p");
+    axesLabel.className = "detail-section-label";
+    axesLabel.textContent = "軸";
+    const axesUl = document.createElement("ul");
+    axesUl.className = "detail-axes";
+    for (const [axisName, value] of axesEntries) {
+      const li = document.createElement("li");
+      li.className = "detail-axis-item";
+
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = axisName;
+      const valSpan = document.createElement("span");
+      valSpan.className = "detail-axis-value";
+      valSpan.textContent = formatAxisLean(axisName, value);
+
+      li.appendChild(nameSpan);
+      li.appendChild(valSpan);
+      axesUl.appendChild(li);
+    }
+    axesSection.appendChild(axesLabel);
+    axesSection.appendChild(axesUl);
+    container.appendChild(axesSection);
+  }
+
+  const reflection = dot.reflection || {};
+  const refItems = Object.entries(REFLECTION_LABELS).filter(
+    ([key]) => reflection[key] && String(reflection[key]).trim() !== ""
+  );
+  if (refItems.length > 0) {
+    const refWrap = document.createElement("div");
+    refWrap.className = "detail-reflections";
+    for (const [key, label] of refItems) {
+      const item = document.createElement("div");
+      const labelEl = document.createElement("p");
+      labelEl.className = "detail-ref-label";
+      labelEl.textContent = label;
+      const textEl = document.createElement("p");
+      textEl.className = "detail-ref-text";
+      textEl.textContent = reflection[key];
+      item.appendChild(labelEl);
+      item.appendChild(textEl);
+      refWrap.appendChild(item);
+    }
+    container.appendChild(refWrap);
+  }
+}
+
 // 初期化
 document.addEventListener("DOMContentLoaded", () => {
   const spaceCanvas = document.getElementById("space-canvas");
@@ -418,6 +880,13 @@ document.addEventListener("DOMContentLoaded", () => {
     errorEl: document.getElementById("form-error"),
     dotsList: document.getElementById("dots-list"),
     dotCount: document.getElementById("dot-count"),
+    spaceSvg: document.getElementById("space-svg"),
+    spaceDotsLayer: document.getElementById("space-dots-layer"),
+    spaceEmpty: document.getElementById("space-empty"),
+    zoomInBtn: document.getElementById("zoom-in-btn"),
+    zoomOutBtn: document.getElementById("zoom-out-btn"),
+    zoomResetBtn: document.getElementById("zoom-reset-btn"),
+    detailContent: document.getElementById("detail-content"),
   };
 
   // 初期描画
@@ -427,6 +896,24 @@ document.addEventListener("DOMContentLoaded", () => {
   // 保存済みデータの読み込み
   dots = loadDots();
 
+  const onSelectDot = (dotId) => {
+    selectedDotId = dotId;
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
+    renderDetailPanel(elements.detailContent);
+  };
+
+  const refreshSpace = (fitView = false) => {
+    if (selectedDotId && !dots.some((d) => d.id === selectedDotId)) {
+      selectedDotId = null;
+    }
+    dotPositions = computeLayout(dots);
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
+    renderDetailPanel(elements.detailContent);
+    if (fitView) {
+      resetViewToFit(elements.spaceSvg);
+    }
+  };
+
   const handleDelete = (targetDot) => {
     const ok = confirm(`「${targetDot.title}」を削除しますか？`);
     if (!ok) return;
@@ -434,6 +921,7 @@ document.addEventListener("DOMContentLoaded", () => {
     saveDots(dots);
     renderKeywords(elements.selectedKeywords, elements.keywordPool);
     renderDotsList(elements.dotsList, elements.dotCount, handleDelete);
+    refreshSpace(true);
   };
 
   const refreshViews = () => {
@@ -442,6 +930,84 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   refreshViews();
+  refreshSpace(true);
+
+  // 空間のズームボタン
+  elements.zoomInBtn.addEventListener("click", () => zoomAt(elements.spaceSvg, 0.8));
+  elements.zoomOutBtn.addEventListener("click", () => zoomAt(elements.spaceSvg, 1.25));
+  elements.zoomResetBtn.addEventListener("click", () => resetViewToFit(elements.spaceSvg));
+
+  // マウスホイールでのズーム
+  elements.spaceSvg.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const rect = elements.spaceSvg.getBoundingClientRect();
+      const normX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const normY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const factor = e.deltaY < 0 ? 0.9 : 1.1;
+      zoomAt(elements.spaceSvg, factor, normX, normY);
+    },
+    { passive: false }
+  );
+
+  // 背景ドラッグによるパン（点クリックと競合しないようにする）
+  let panState = null;
+
+  elements.spaceSvg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.target.closest(".dot-node")) return;
+    panState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startViewBox: { ...viewBox },
+      dragged: false,
+    };
+    elements.spaceSvg.setPointerCapture(e.pointerId);
+    elements.spaceSvg.classList.add("is-panning");
+  });
+
+  elements.spaceSvg.addEventListener("pointermove", (e) => {
+    if (!panState || e.pointerId !== panState.pointerId) return;
+    const dxPx = e.clientX - panState.startX;
+    const dyPx = e.clientY - panState.startY;
+    if (!panState.dragged && Math.hypot(dxPx, dyPx) >= DRAG_THRESHOLD_PX) {
+      panState.dragged = true;
+    }
+    if (!panState.dragged) return;
+
+    const rect = elements.spaceSvg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const scaleX = panState.startViewBox.w / rect.width;
+    const scaleY = panState.startViewBox.h / rect.height;
+    viewBox = {
+      x: panState.startViewBox.x - dxPx * scaleX,
+      y: panState.startViewBox.y - dyPx * scaleY,
+      w: panState.startViewBox.w,
+      h: panState.startViewBox.h,
+    };
+    applyViewBox(elements.spaceSvg);
+  });
+
+  const endPan = (e) => {
+    if (!panState || e.pointerId !== panState.pointerId) return;
+    const wasDragged = panState.dragged;
+    elements.spaceSvg.releasePointerCapture(e.pointerId);
+    elements.spaceSvg.classList.remove("is-panning");
+    panState = null;
+
+    // ドラッグではなく背景をクリックした場合は選択を解除する
+    if (!wasDragged && !e.target.closest(".dot-node")) {
+      selectedDotId = null;
+      renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
+      renderDetailPanel(elements.detailContent);
+    }
+  };
+
+  elements.spaceSvg.addEventListener("pointerup", endPan);
+  elements.spaceSvg.addEventListener("pointercancel", endPan);
 
   // 新しいキーワード追加
   const onAddKeyword = () => {
@@ -503,5 +1069,6 @@ document.addEventListener("DOMContentLoaded", () => {
     saveDots(dots);
     resetForm(elements);
     refreshViews();
+    refreshSpace(true);
   });
 });

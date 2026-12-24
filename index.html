@@ -15,7 +15,22 @@
   <main class="app-main">
     <section class="space-area" aria-label="空間エリア">
       <div class="space-canvas" id="space-canvas">
-        <p class="space-placeholder">空間エリア（ここに体験の点が描かれます）</p>
+        <div class="space-controls" aria-label="空間の操作">
+          <button type="button" id="zoom-in-btn" class="space-btn" aria-label="拡大">+</button>
+          <button type="button" id="zoom-out-btn" class="space-btn" aria-label="縮小">-</button>
+          <button type="button" id="zoom-reset-btn" class="space-btn space-btn--text">リセット</button>
+        </div>
+        <svg id="space-svg" class="space-svg" role="img" aria-label="体験の点の空間">
+          <g id="space-dots-layer"></g>
+        </svg>
+        <p id="space-empty" class="space-placeholder" hidden>登録した体験の点がここに表示されます</p>
+      </div>
+
+      <div class="detail-frame" id="detail-panel" aria-label="詳細表示">
+        <h2 class="section-title">詳細</h2>
+        <div id="detail-content" class="detail-content">
+          <p class="detail-empty">点を選ぶと詳細が出ます</p>
+        </div>
       </div>
     </section>
 
