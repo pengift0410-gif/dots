@@ -143,9 +143,32 @@ body {
   display: none;
 }
 
+.space-notice {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2;
+  max-width: calc(100% - 24px);
+  background-color: rgba(31, 31, 29, 0.9);
+  color: #ffffff;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  padding: 7px 12px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.space-notice[hidden] {
+  display: none;
+}
+
 /* SVG 点ノード */
 .dot-node {
   cursor: pointer;
+}
+
+.dot-node.is-dragging {
+  cursor: grabbing;
 }
 
 .dot-node-circle {
@@ -164,6 +187,31 @@ body {
   fill: var(--accent);
   stroke: var(--accent);
   stroke-width: 3;
+}
+
+.dot-node.is-drop-target .dot-node-halo {
+  stroke: #d97706;
+  stroke-width: 2.5;
+  opacity: 0.9;
+}
+
+.dot-node.is-drop-target .dot-node-circle {
+  stroke: #d97706;
+  stroke-width: 3;
+}
+
+.dot-node-pin-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.dot-node-pin-mark {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 1;
+  pointer-events: none;
 }
 
 .dot-node-halo {
@@ -307,6 +355,61 @@ body {
   color: var(--text-muted);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.detail-closeness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-pin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.detail-pin-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.detail-pin-input {
+  flex: 1 1 180px;
+  font-size: 0.84rem;
+  padding: 7px 10px;
+}
+
+.detail-pin-active {
+  background-color: var(--slot-bg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-pin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-pin-badge {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.detail-pin-error {
+  font-size: 0.8rem;
+  color: var(--danger);
 }
 
 /* 再会通知バナー */

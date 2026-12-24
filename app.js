@@ -4,6 +4,8 @@ const STORAGE_KEY = "dots-data";
 const LINKS_STORAGE_KEY = "dots-links";
 const REJECTED_STORAGE_KEY = "dots-rejected";
 const REUNION_STORAGE_KEY = "dots-reunion-shown";
+const CLOSENESS_STORAGE_KEY = "dots-closeness";
+const PINS_STORAGE_KEY = "dots-pins";
 
 // 配置計算（力学シミュレーション）のパラメータ設定
 const LAYOUT_CONFIG = {
@@ -44,6 +46,7 @@ const VIEW_PADDING = 90;
 const MIN_VIEW_WIDTH = 160;
 const MAX_VIEW_WIDTH = 6000;
 const DRAG_THRESHOLD_PX = 4;
+const DROP_NEAR_DISTANCE = 110;
 
 const AXES = [
   { name: "抽象・知性 ↔ 身体・素材", left: "抽象・知性", right: "身体・素材" },
@@ -65,12 +68,15 @@ let dots = [];
 let links = [];
 let rejectedPairs = [];
 let reunionShownIds = [];
+let closenessPairs = [];
+let pins = [];
 let linkCandidates = [];
 let selectedKeywords = [];
 let selectedDotId = null;
 let selectedLinkId = null;
 let highlightedCandidateKey = null;
 let activeReunionMessage = "";
+let spaceNoticeTimer = null;
 let dotPositions = new Map();
 let viewBox = { x: -300, y: -220, w: 600, h: 440 };
 
@@ -139,6 +145,53 @@ function loadReunionShownIds() {
 
 function saveReunionShownIds(data) {
   localStorage.setItem(REUNION_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 感覚的な近さのペア（dots-closeness）の読み書き
+function loadClosenessPairs() {
+  return loadJsonArray(CLOSENESS_STORAGE_KEY);
+}
+
+function saveClosenessPairs(data) {
+  localStorage.setItem(CLOSENESS_STORAGE_KEY, JSON.stringify(data));
+}
+
+// ピン留め（dots-pins）の読み書き
+function loadPins() {
+  return loadJsonArray(PINS_STORAGE_KEY);
+}
+
+function savePins(data) {
+  localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(data));
+}
+
+// ドラッグで離した位置から最も近い別の点を探す（近さの記録用）
+function findNearestDot(draggedId, dropPos, maxDistance) {
+  let nearestId = null;
+  let nearestDist = maxDistance;
+  for (const dot of dots) {
+    if (dot.id === draggedId) continue;
+    const pos = dotPositions.get(dot.id);
+    if (!pos) continue;
+    const dist = Math.hypot(pos.x - dropPos.x, pos.y - dropPos.y);
+    if (dist <= nearestDist) {
+      nearestDist = dist;
+      nearestId = dot.id;
+    }
+  }
+  return nearestId;
+}
+
+// 感覚的な近さペアを追加する（重複しない）
+function addClosenessPair(idA, idB) {
+  const key = makePairKey(idA, idB);
+  if (closenessPairs.some((p) => makePairKey(p.dotAId, p.dotBId) === key)) {
+    return false;
+  }
+  const [dotAId, dotBId] = idA < idB ? [idA, idB] : [idB, idA];
+  closenessPairs.push({ dotAId, dotBId });
+  saveClosenessPairs(closenessPairs);
+  return true;
 }
 
 // 2つの点IDから順序に依存しないペアキーを作る
@@ -598,8 +651,8 @@ function countCloseSharedAxes(dotA, dotB) {
   return count;
 }
 
-// データから決定的な配置座標を計算する（乱数を使わず、位置は保存しない）
-function computeLayout(dotsData, linksData = []) {
+// データから決定的な配置座標を計算する（乱数を使わず、通常点の位置は保存しない）
+function computeLayout(dotsData, linksData = [], closenessData = [], pinsData = []) {
   const positions = new Map();
   if (!Array.isArray(dotsData) || dotsData.length === 0) {
     return positions;
@@ -609,18 +662,43 @@ function computeLayout(dotsData, linksData = []) {
   const sorted = [...dotsData].sort((a, b) => (a.id || "").localeCompare(b.id || ""));
   const n = sorted.length;
 
+  // ピン留めされた点の座標マップ
+  const pinMap = new Map();
+  for (const pin of pinsData || []) {
+    if (pin && pin.dotId && Number.isFinite(pin.x) && Number.isFinite(pin.y)) {
+      pinMap.set(pin.dotId, pin);
+    }
+  }
+
   if (n === 1) {
-    positions.set(sorted[0].id, { x: 0, y: 0 });
+    const pin = pinMap.get(sorted[0].id);
+    positions.set(sorted[0].id, pin ? { x: pin.x, y: pin.y } : { x: 0, y: 0 });
     return positions;
   }
 
-  // 確定済みの線ペアを集合にして高速に判定する
+  // 確定済みの線ペア・感覚的な近さペアを集合にして高速に判定する
   const confirmedPairKeys = new Set(
     (linksData || []).map((link) => makePairKey(link.dotAId, link.dotBId))
   );
+  const closenessPairKeys = new Set(
+    (closenessData || []).map((pair) => makePairKey(pair.dotAId, pair.dotBId))
+  );
 
-  // 初期位置: 件数とインデックスから決まる螺旋配置
+  // 初期位置: ピン留め点は固定座標、それ以外は螺旋配置
+  let pinnedCount = 0;
   const nodes = sorted.map((dot, i) => {
+    const pin = pinMap.get(dot.id);
+    if (pin) {
+      pinnedCount += 1;
+      return {
+        id: dot.id,
+        x: pin.x,
+        y: pin.y,
+        vx: 0,
+        vy: 0,
+        isPinned: true,
+      };
+    }
     const angle = i * LAYOUT_CONFIG.initialAngleStep;
     const radius = LAYOUT_CONFIG.initialRadiusStep * Math.sqrt(i + 1);
     return {
@@ -629,17 +707,20 @@ function computeLayout(dotsData, linksData = []) {
       y: Math.sin(angle) * radius,
       vx: 0,
       vy: 0,
+      isPinned: false,
     };
   });
 
-  // ペアごとの関係（確定線・共有キーワード数・近い軸の数）を事前計算
+  // ペアごとの関係（確定線・感覚的な近さ・共有キーワード数・近い軸の数）を事前計算
   const pairs = [];
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      const pairKey = makePairKey(sorted[i].id, sorted[j].id);
       pairs.push({
         i,
         j,
-        isConfirmedLink: confirmedPairKeys.has(makePairKey(sorted[i].id, sorted[j].id)),
+        isConfirmedLink: confirmedPairKeys.has(pairKey),
+        isCloseness: closenessPairKeys.has(pairKey),
         sharedKw: countSharedKeywords(sorted[i], sorted[j]),
         closeAxes: countCloseSharedAxes(sorted[i], sorted[j]),
       });
@@ -655,7 +736,7 @@ function computeLayout(dotsData, linksData = []) {
     fy.fill(0);
 
     for (let p = 0; p < pairs.length; p++) {
-      const { i, j, isConfirmedLink, sharedKw, closeAxes } = pairs[p];
+      const { i, j, isConfirmedLink, isCloseness, sharedKw, closeAxes } = pairs[p];
       let dx = nodes[j].x - nodes[i].x;
       let dy = nodes[j].y - nodes[i].y;
       let distSq = dx * dx + dy * dy;
@@ -689,7 +770,16 @@ function computeLayout(dotsData, linksData = []) {
         fy[j] -= uy * pull;
       }
 
-      // 3. キーワード共有による引力
+      // 3. 感覚的な近さが記録されたペアの引力（キーワード2つ以上共有と同じ強さ）
+      if (isCloseness) {
+        const pull = (dist - LAYOUT_CONFIG.strongLinkDistance) * LAYOUT_CONFIG.strongLinkStrength;
+        fx[i] += ux * pull;
+        fy[i] += uy * pull;
+        fx[j] -= ux * pull;
+        fy[j] -= uy * pull;
+      }
+
+      // 4. キーワード共有による引力
       if (sharedKw >= 2) {
         const pull = (dist - LAYOUT_CONFIG.strongLinkDistance) * LAYOUT_CONFIG.strongLinkStrength;
         fx[i] += ux * pull;
@@ -704,7 +794,7 @@ function computeLayout(dotsData, linksData = []) {
         fy[j] -= uy * pull;
       }
 
-      // 4. 軸を共有し値が近い点同士のさらに弱い引力
+      // 5. 軸を共有し値が近い点同士のさらに弱い引力
       if (closeAxes > 0) {
         const strength =
           LAYOUT_CONFIG.axisLinkStrength * (1 + Math.min(closeAxes - 1, 2) * 0.25);
@@ -716,9 +806,11 @@ function computeLayout(dotsData, linksData = []) {
       }
     }
 
-    // 5. 中心への弱い引力 & 速度・位置の更新
+    // 6. 中心への弱い引力 & 速度・位置の更新（ピン留め点は動かさない）
     for (let i = 0; i < n; i++) {
       const node = nodes[i];
+      if (node.isPinned) continue;
+
       fx[i] -= node.x * LAYOUT_CONFIG.centerGravity;
       fy[i] -= node.y * LAYOUT_CONFIG.centerGravity;
 
@@ -736,7 +828,7 @@ function computeLayout(dotsData, linksData = []) {
       node.y += node.vy;
     }
 
-    // 最小距離を保つ
+    // 最小距離を保つ（ピン留め点は動かさず、周りの点だけを押し離す）
     enforceMinDistance(nodes, LAYOUT_CONFIG.minDistance);
   }
 
@@ -745,15 +837,19 @@ function computeLayout(dotsData, linksData = []) {
     if (!enforceMinDistance(nodes, LAYOUT_CONFIG.minDistance)) break;
   }
 
-  // 重心を原点 (0, 0) に揃える
-  let sumX = 0;
-  let sumY = 0;
-  for (let i = 0; i < n; i++) {
-    sumX += nodes[i].x;
-    sumY += nodes[i].y;
+  // ピン留め点がないときだけ重心を原点 (0, 0) に揃える（ピン位置をずらさないため）
+  let cx = 0;
+  let cy = 0;
+  if (pinnedCount === 0) {
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < n; i++) {
+      sumX += nodes[i].x;
+      sumY += nodes[i].y;
+    }
+    cx = sumX / n;
+    cy = sumY / n;
   }
-  const cx = sumX / n;
-  const cy = sumY / n;
 
   for (let i = 0; i < n; i++) {
     positions.set(nodes[i].id, {
@@ -765,12 +861,14 @@ function computeLayout(dotsData, linksData = []) {
   return positions;
 }
 
-// 点同士が minDistance 未満に近づいたら押し離す
+// 点同士が minDistance 未満に近づいたら押し離す（ピン留め点は絶対に動かさない）
 function enforceMinDistance(nodes, minDistance) {
   let moved = false;
   const n = nodes.length;
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      if (nodes[i].isPinned && nodes[j].isPinned) continue;
+
       let dx = nodes[j].x - nodes[i].x;
       let dy = nodes[j].y - nodes[i].y;
       let dist = Math.sqrt(dx * dx + dy * dy);
@@ -781,13 +879,23 @@ function enforceMinDistance(nodes, minDistance) {
           dy = Math.sin(fallbackAngle);
           dist = 1;
         }
-        const push = (minDistance - dist) * 0.5;
+        const overlap = minDistance - dist;
         const ux = dx / dist;
         const uy = dy / dist;
-        nodes[i].x -= ux * push;
-        nodes[i].y -= uy * push;
-        nodes[j].x += ux * push;
-        nodes[j].y += uy * push;
+
+        if (nodes[i].isPinned) {
+          nodes[j].x += ux * overlap;
+          nodes[j].y += uy * overlap;
+        } else if (nodes[j].isPinned) {
+          nodes[i].x -= ux * overlap;
+          nodes[i].y -= uy * overlap;
+        } else {
+          const push = overlap * 0.5;
+          nodes[i].x -= ux * push;
+          nodes[i].y -= uy * push;
+          nodes[j].x += ux * push;
+          nodes[j].y += uy * push;
+        }
         moved = true;
       }
     }
@@ -869,41 +977,67 @@ function zoomAt(svgEl, factor, normX = 0.5, normY = 0.5) {
 }
 
 // 空間エリアに SVG で点を描画する
-function renderSpaceDots(svgEl, layerEl, emptyEl, onSelectDot) {
+function renderSpaceDots(svgEl, layerEl, emptyEl, onDotPointerDown) {
   layerEl.innerHTML = "";
   const hasDots = dots.length > 0;
   emptyEl.hidden = hasDots;
   if (!hasDots) return;
 
+  const pinnedIds = new Set(pins.map((p) => p.dotId));
+
   for (const dot of dots) {
     const pos = dotPositions.get(dot.id);
     if (!pos) continue;
 
+    const isPinned = pinnedIds.has(dot.id);
+    const classes = ["dot-node"];
+    if (dot.id === selectedDotId) classes.push("is-selected");
+    if (isPinned) classes.push("is-pinned");
+
     const g = document.createElementNS(SVG_NS, "g");
-    g.setAttribute("class", dot.id === selectedDotId ? "dot-node is-selected" : "dot-node");
+    g.setAttribute("class", classes.join(" "));
     g.setAttribute("transform", `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`);
     g.dataset.dotId = dot.id;
 
     const halo = document.createElementNS(SVG_NS, "circle");
     halo.setAttribute("class", "dot-node-halo");
-    halo.setAttribute("r", String(DOT_RADIUS + 6));
+    halo.setAttribute("r", String(DOT_RADIUS + 8));
+
+    g.appendChild(halo);
+
+    if (isPinned) {
+      // 二重の輪
+      const pinRing = document.createElementNS(SVG_NS, "circle");
+      pinRing.setAttribute("class", "dot-node-pin-ring");
+      pinRing.setAttribute("r", String(DOT_RADIUS + 4.5));
+      g.appendChild(pinRing);
+    }
 
     const circle = document.createElementNS(SVG_NS, "circle");
     circle.setAttribute("class", "dot-node-circle");
     circle.setAttribute("r", String(DOT_RADIUS));
+    g.appendChild(circle);
+
+    if (isPinned) {
+      // 小さなピンのマーク（右上）
+      const pinMark = document.createElementNS(SVG_NS, "circle");
+      pinMark.setAttribute("class", "dot-node-pin-mark");
+      pinMark.setAttribute("cx", String(DOT_RADIUS + 1));
+      pinMark.setAttribute("cy", String(-(DOT_RADIUS + 1)));
+      pinMark.setAttribute("r", "4");
+      g.appendChild(pinMark);
+    }
 
     const label = document.createElementNS(SVG_NS, "text");
     label.setAttribute("class", "dot-node-label");
-    label.setAttribute("y", String(DOT_RADIUS + 16));
+    label.setAttribute("y", String(DOT_RADIUS + 18));
     label.textContent = dot.title || "";
-
-    g.appendChild(halo);
-    g.appendChild(circle);
     g.appendChild(label);
 
-    g.addEventListener("click", (e) => {
+    g.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
       e.stopPropagation();
-      onSelectDot(dot.id);
+      onDotPointerDown(e, dot.id, g);
     });
 
     layerEl.appendChild(g);
@@ -1054,7 +1188,8 @@ function renderCandidatesList(container, countEl, onConfirmLink, onRejectCandida
 }
 
 // 選択中の Dot または確定線 の詳細パネルを描画する
-function renderDetailPanel(container) {
+function renderDetailPanel(container, handlers = {}) {
+  const { onRemoveCloseness, onAddPin, onRemovePin } = handlers;
   container.innerHTML = "";
 
   // 確定線をクリックした場合の表示
@@ -1215,6 +1350,128 @@ function renderDetailPanel(container) {
     linkSection.appendChild(linkUl);
     container.appendChild(linkSection);
   }
+
+  // 感覚的に近い点（ドラッグで記録したペア）
+  const dotMap = new Map(dots.map((d) => [d.id, d]));
+  const relatedCloseness = closenessPairs.filter(
+    (p) => p.dotAId === dot.id || p.dotBId === dot.id
+  );
+  if (relatedCloseness.length > 0) {
+    const closeSection = document.createElement("div");
+    const closeLabel = document.createElement("p");
+    closeLabel.className = "detail-section-label";
+    closeLabel.textContent = "感覚的に近い点";
+    const closeUl = document.createElement("ul");
+    closeUl.className = "detail-links";
+
+    for (const pair of relatedCloseness) {
+      const otherId = pair.dotAId === dot.id ? pair.dotBId : pair.dotAId;
+      const otherDot = dotMap.get(otherId);
+      const li = document.createElement("li");
+      li.className = "detail-link-item";
+
+      const row = document.createElement("div");
+      row.className = "detail-closeness-row";
+
+      const targetEl = document.createElement("span");
+      targetEl.className = "detail-link-target";
+      targetEl.textContent = otherDot ? otherDot.title : "不明";
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn btn-danger-ghost";
+      removeBtn.textContent = "外す";
+      removeBtn.addEventListener("click", () => {
+        if (onRemoveCloseness) onRemoveCloseness(dot.id, otherId);
+      });
+
+      row.appendChild(targetEl);
+      row.appendChild(removeBtn);
+      li.appendChild(row);
+      closeUl.appendChild(li);
+    }
+
+    closeSection.appendChild(closeLabel);
+    closeSection.appendChild(closeUl);
+    container.appendChild(closeSection);
+  }
+
+  // ピン留めセクション
+  const pinSection = document.createElement("div");
+  pinSection.className = "detail-pin-section";
+  const pinLabel = document.createElement("p");
+  pinLabel.className = "detail-section-label";
+  pinLabel.textContent = "ピン留め";
+  pinSection.appendChild(pinLabel);
+
+  const existingPin = pins.find((p) => p.dotId === dot.id);
+  if (existingPin) {
+    const activeBox = document.createElement("div");
+    activeBox.className = "detail-pin-active";
+
+    const header = document.createElement("div");
+    header.className = "detail-pin-header";
+
+    const badge = document.createElement("span");
+    badge.className = "detail-pin-badge";
+    badge.textContent = "ピン留め中";
+
+    const unpinBtn = document.createElement("button");
+    unpinBtn.type = "button";
+    unpinBtn.className = "btn btn-danger-ghost";
+    unpinBtn.textContent = "ピンを外す";
+    unpinBtn.addEventListener("click", () => {
+      if (onRemovePin) onRemovePin(dot.id);
+    });
+
+    const reasonText = document.createElement("p");
+    reasonText.className = "detail-ref-text";
+    reasonText.textContent = existingPin.reason || "";
+
+    header.appendChild(badge);
+    header.appendChild(unpinBtn);
+    activeBox.appendChild(header);
+    activeBox.appendChild(reasonText);
+    pinSection.appendChild(activeBox);
+  } else {
+    const row = document.createElement("div");
+    row.className = "detail-pin-row";
+
+    const reasonInput = document.createElement("input");
+    reasonInput.type = "text";
+    reasonInput.className = "text-input detail-pin-input";
+    reasonInput.placeholder = "ピン留めする理由（必須・1行）";
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "btn btn-secondary";
+    pinBtn.textContent = "ピン留めする";
+
+    const errorEl = document.createElement("p");
+    errorEl.className = "detail-pin-error";
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    pinBtn.addEventListener("click", () => {
+      const reason = reasonInput.value.trim();
+      if (!reason) {
+        errorEl.textContent = "ピン留めの理由を入力してください。";
+        errorEl.hidden = false;
+        reasonInput.focus();
+        return;
+      }
+      errorEl.textContent = "";
+      errorEl.hidden = true;
+      if (onAddPin) onAddPin(dot.id, reason);
+    });
+
+    row.appendChild(reasonInput);
+    row.appendChild(pinBtn);
+    pinSection.appendChild(row);
+    pinSection.appendChild(errorEl);
+  }
+
+  container.appendChild(pinSection);
 }
 
 // 初期化
@@ -1242,6 +1499,7 @@ document.addEventListener("DOMContentLoaded", () => {
     spaceLinksLayer: document.getElementById("space-links-layer"),
     spaceDotsLayer: document.getElementById("space-dots-layer"),
     spaceEmpty: document.getElementById("space-empty"),
+    spaceNotice: document.getElementById("space-notice"),
     zoomInBtn: document.getElementById("zoom-in-btn"),
     zoomOutBtn: document.getElementById("zoom-out-btn"),
     zoomResetBtn: document.getElementById("zoom-reset-btn"),
@@ -1262,6 +1520,19 @@ document.addEventListener("DOMContentLoaded", () => {
   links = loadLinks();
   rejectedPairs = loadRejectedPairs();
   reunionShownIds = loadReunionShownIds();
+  closenessPairs = loadClosenessPairs();
+  pins = loadPins();
+
+  const showSpaceNotice = (message) => {
+    if (!elements.spaceNotice) return;
+    elements.spaceNotice.textContent = message;
+    elements.spaceNotice.hidden = false;
+    if (spaceNoticeTimer) clearTimeout(spaceNoticeTimer);
+    spaceNoticeTimer = setTimeout(() => {
+      elements.spaceNotice.hidden = true;
+      elements.spaceNotice.textContent = "";
+    }, 3500);
+  };
 
   const renderReunionBanner = () => {
     if (activeReunionMessage) {
@@ -1288,12 +1559,64 @@ document.addEventListener("DOMContentLoaded", () => {
     renderReunionBanner();
   };
 
+  const onRemoveCloseness = (dotIdA, dotIdB) => {
+    const key = makePairKey(dotIdA, dotIdB);
+    closenessPairs = closenessPairs.filter((p) => makePairKey(p.dotAId, p.dotBId) !== key);
+    saveClosenessPairs(closenessPairs);
+    refreshSpace(false, false);
+  };
+
+  const onAddPin = (dotId, reason) => {
+    const pos = dotPositions.get(dotId);
+    if (!pos) return;
+    pins = pins.filter((p) => p.dotId !== dotId);
+    pins.push({
+      dotId,
+      x: pos.x,
+      y: pos.y,
+      reason,
+    });
+    savePins(pins);
+    refreshSpace(false, false);
+  };
+
+  const onRemovePin = (dotId) => {
+    pins = pins.filter((p) => p.dotId !== dotId);
+    savePins(pins);
+    refreshSpace(false, false);
+  };
+
+  const detailHandlers = {
+    onRemoveCloseness,
+    onAddPin,
+    onRemovePin,
+  };
+
+  let dotDragState = null;
+
+  const onDotPointerDown = (e, dotId, nodeEl) => {
+    const startPos = dotPositions.get(dotId);
+    if (!startPos) return;
+    dotDragState = {
+      pointerId: e.pointerId,
+      dotId,
+      nodeEl,
+      startX: e.clientX,
+      startY: e.clientY,
+      startPos: { ...startPos },
+      currentPos: { ...startPos },
+      dragged: false,
+      targetDotId: null,
+    };
+    elements.spaceSvg.setPointerCapture(e.pointerId);
+  };
+
   const onSelectDot = (dotId) => {
     selectedDotId = dotId;
     selectedLinkId = null;
     renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
-    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
-    renderDetailPanel(elements.detailContent);
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onDotPointerDown);
+    renderDetailPanel(elements.detailContent, detailHandlers);
   };
 
   const onClickCandidateLine = (candidateKey) => {
@@ -1317,8 +1640,8 @@ document.addEventListener("DOMContentLoaded", () => {
     selectedLinkId = linkId;
     selectedDotId = null;
     renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
-    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
-    renderDetailPanel(elements.detailContent);
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onDotPointerDown);
+    renderDetailPanel(elements.detailContent, detailHandlers);
   };
 
   const onConfirmLink = (candidate, reason) => {
@@ -1368,10 +1691,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (checkReunion) {
       checkAndShowReunion();
     }
-    dotPositions = computeLayout(dots, links);
+    dotPositions = computeLayout(dots, links, closenessPairs, pins);
     renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
-    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
-    renderDetailPanel(elements.detailContent);
+    renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onDotPointerDown);
+    renderDetailPanel(elements.detailContent, detailHandlers);
     renderCandidatesList(
       elements.candidatesList,
       elements.candidateCount,
@@ -1391,9 +1714,15 @@ document.addEventListener("DOMContentLoaded", () => {
     rejectedPairs = rejectedPairs.filter(
       (r) => r.dotAId !== targetDot.id && r.dotBId !== targetDot.id
     );
+    closenessPairs = closenessPairs.filter(
+      (p) => p.dotAId !== targetDot.id && p.dotBId !== targetDot.id
+    );
+    pins = pins.filter((p) => p.dotId !== targetDot.id);
     saveDots(dots);
     saveLinks(links);
     saveRejectedPairs(rejectedPairs);
+    saveClosenessPairs(closenessPairs);
+    savePins(pins);
     renderKeywords(elements.selectedKeywords, elements.keywordPool);
     renderDotsList(elements.dotsList, elements.dotCount, handleDelete);
     refreshSpace(true, false);
@@ -1444,6 +1773,49 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   elements.spaceSvg.addEventListener("pointermove", (e) => {
+    // 点のドラッグ中（「感覚的な近さ」の表明）
+    if (dotDragState && e.pointerId === dotDragState.pointerId) {
+      const dxPx = e.clientX - dotDragState.startX;
+      const dyPx = e.clientY - dotDragState.startY;
+      if (!dotDragState.dragged && Math.hypot(dxPx, dyPx) >= DRAG_THRESHOLD_PX) {
+        dotDragState.dragged = true;
+        dotDragState.nodeEl.classList.add("is-dragging");
+      }
+      if (!dotDragState.dragged) return;
+
+      const rect = elements.spaceSvg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const scaleX = viewBox.w / rect.width;
+      const scaleY = viewBox.h / rect.height;
+      const nextX = dotDragState.startPos.x + dxPx * scaleX;
+      const nextY = dotDragState.startPos.y + dyPx * scaleY;
+      dotDragState.currentPos = { x: nextX, y: nextY };
+      dotDragState.nodeEl.setAttribute(
+        "transform",
+        `translate(${nextX.toFixed(2)}, ${nextY.toFixed(2)})`
+      );
+
+      // 近づいた別の点をハイライト
+      const nearestId = findNearestDot(dotDragState.dotId, dotDragState.currentPos, DROP_NEAR_DISTANCE);
+      if (nearestId !== dotDragState.targetDotId) {
+        if (dotDragState.targetDotId) {
+          const prevEl = elements.spaceDotsLayer.querySelector(
+            `[data-dot-id="${CSS.escape(dotDragState.targetDotId)}"]`
+          );
+          if (prevEl) prevEl.classList.remove("is-drop-target");
+        }
+        dotDragState.targetDotId = nearestId;
+        if (nearestId) {
+          const nextEl = elements.spaceDotsLayer.querySelector(
+            `[data-dot-id="${CSS.escape(nearestId)}"]`
+          );
+          if (nextEl) nextEl.classList.add("is-drop-target");
+        }
+      }
+      return;
+    }
+
     if (!panState || e.pointerId !== panState.pointerId) return;
     const dxPx = e.clientX - panState.startX;
     const dyPx = e.clientY - panState.startY;
@@ -1467,6 +1839,35 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const endPan = (e) => {
+    // 点ドラッグの終了処理
+    if (dotDragState && e.pointerId === dotDragState.pointerId) {
+      const state = dotDragState;
+      dotDragState = null;
+      elements.spaceSvg.releasePointerCapture(e.pointerId);
+      state.nodeEl.classList.remove("is-dragging");
+      if (state.targetDotId) {
+        const targetEl = elements.spaceDotsLayer.querySelector(
+          `[data-dot-id="${CSS.escape(state.targetDotId)}"]`
+        );
+        if (targetEl) targetEl.classList.remove("is-drop-target");
+      }
+
+      if (!state.dragged) {
+        // 動かさなければクリック（詳細表示）
+        onSelectDot(state.dotId);
+      } else {
+        // 離した位置の近くに別の点があれば「感覚的な近さ」として記録（座標は保存しない）
+        const nearestId = findNearestDot(state.dotId, state.currentPos, DROP_NEAR_DISTANCE);
+        if (nearestId) {
+          addClosenessPair(state.dotId, nearestId);
+        } else {
+          showSpaceNotice("近くに点がなかったので記録しませんでした");
+        }
+        refreshSpace(false, false);
+      }
+      return;
+    }
+
     if (!panState || e.pointerId !== panState.pointerId) return;
     const wasDragged = panState.dragged;
     elements.spaceSvg.releasePointerCapture(e.pointerId);
@@ -1479,8 +1880,8 @@ document.addEventListener("DOMContentLoaded", () => {
       selectedLinkId = null;
       highlightedCandidateKey = null;
       renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
-      renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onSelectDot);
-      renderDetailPanel(elements.detailContent);
+      renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onDotPointerDown);
+      renderDetailPanel(elements.detailContent, detailHandlers);
       renderCandidatesList(
         elements.candidatesList,
         elements.candidateCount,
