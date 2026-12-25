@@ -29,6 +29,13 @@ body {
   min-height: 100%;
 }
 
+/* iOS Safari のフォーカス時自動拡大を防ぐため、すべての入力要素を 16px にする */
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
   background-color: var(--bg);
@@ -381,7 +388,7 @@ body {
 
 .detail-pin-input {
   flex: 1 1 180px;
-  font-size: 0.84rem;
+  font-size: 16px;
   padding: 7px 10px;
 }
 
@@ -540,7 +547,7 @@ body {
 
 .candidate-reason-input {
   flex: 1 1 180px;
-  font-size: 0.84rem;
+  font-size: 16px;
   padding: 7px 10px;
 }
 
@@ -628,7 +635,7 @@ body {
 .text-input {
   width: 100%;
   font-family: inherit;
-  font-size: 0.92rem;
+  font-size: 16px;
   color: var(--text);
   background-color: var(--surface);
   border: 1px solid var(--border);
