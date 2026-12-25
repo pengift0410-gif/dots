@@ -1918,11 +1918,18 @@ document.addEventListener("DOMContentLoaded", () => {
     const title = elements.titleInput.value.trim();
     const date = elements.dateInput.value.trim();
 
-    if (!title || !date) {
-      const missing = [];
-      if (!title) missing.push("タイトル");
-      if (!date) missing.push("日付");
-      elements.errorEl.textContent = `${missing.join("と")}を入力してください。`;
+    const errors = [];
+    const missing = [];
+    if (!title) missing.push("タイトル");
+    if (!date) missing.push("日付");
+    if (missing.length > 0) {
+      errors.push(`${missing.join("と")}を入力してください。`);
+    }
+    if (selectedKeywords.length < 2) {
+      errors.push("キーワードを2つ以上選んでください。");
+    }
+    if (errors.length > 0) {
+      elements.errorEl.textContent = errors.join(" ");
       elements.errorEl.hidden = false;
       return;
     }
