@@ -1177,6 +1177,52 @@ body {
   word-break: break-word;
 }
 
+.plot-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background-color: var(--slot-bg);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.plot-sources-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.plot-sources-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+
+.plot-source-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  word-break: break-word;
+}
+
+.plot-source-kw {
+  font-weight: 600;
+  color: #4f46e5;
+}
+
+.plot-source-title {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.plot-source-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
 .plot-actions {
   display: flex;
   gap: 8px;

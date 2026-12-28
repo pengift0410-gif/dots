@@ -1535,6 +1535,107 @@ function renderPlotsList(container, countEl, activePlots, onAdoptPlot, onDismiss
     reasonEl.textContent = plot.reason || "";
     card.appendChild(reasonEl);
 
+    // 出典の文脈
+    const dotMap = new Map(dots.map((d) => [d.id, d]));
+    const formatDotMeta = (dot) => (dot.place ? `${dot.date || ""} / ${dot.place}` : dot.date || "");
+
+    if (plot.type === "combination") {
+      const sourceIds = Array.isArray(plot.sourceDotIds) ? plot.sourceDotIds : [];
+      const kws = Array.isArray(plot.keywords) ? plot.keywords : [];
+      const items = sourceIds
+        .map((id, idx) => ({ dot: dotMap.get(id), kw: kws[idx] || "" }))
+        .filter((entry) => entry.dot);
+
+      if (items.length > 0) {
+        const srcWrap = document.createElement("div");
+        srcWrap.className = "plot-sources";
+
+        const srcLabel = document.createElement("p");
+        srcLabel.className = "plot-sources-label";
+        srcLabel.textContent = "出典";
+        srcWrap.appendChild(srcLabel);
+
+        const srcUl = document.createElement("ul");
+        srcUl.className = "plot-sources-list";
+        for (const { dot, kw } of items) {
+          const li = document.createElement("li");
+          li.className = "plot-source-item";
+
+          if (kw) {
+            const kwSpan = document.createElement("span");
+            kwSpan.className = "plot-source-kw";
+            kwSpan.textContent = `『${kw}』`;
+            li.appendChild(kwSpan);
+          }
+
+          const titleSpan = document.createElement("span");
+          titleSpan.className = "plot-source-title";
+          titleSpan.textContent = dot.title || "";
+          li.appendChild(titleSpan);
+
+          const metaText = formatDotMeta(dot);
+          if (metaText) {
+            const metaSpan = document.createElement("span");
+            metaSpan.className = "plot-source-meta";
+            metaSpan.textContent = metaText;
+            li.appendChild(metaSpan);
+          }
+
+          srcUl.appendChild(li);
+        }
+
+        srcWrap.appendChild(srcUl);
+        card.appendChild(srcWrap);
+      }
+    } else if (plot.type === "inversion") {
+      const sourceIds = Array.isArray(plot.sourceDotIds) ? plot.sourceDotIds : [];
+      const kwSet = new Set(Array.isArray(plot.keywords) ? plot.keywords : []);
+      const candidateDots = sourceIds.map((id) => dotMap.get(id)).filter(Boolean);
+      const kwSourceDots = candidateDots.filter(
+        (dot) => Array.isArray(dot.keywords) && dot.keywords.some((kw) => kwSet.has(kw))
+      );
+      const displayDots = kwSourceDots.length > 0 ? kwSourceDots : candidateDots;
+      const axisNames = plot.axes ? Object.keys(plot.axes) : [];
+
+      if (displayDots.length > 0 || axisNames.length > 0) {
+        const srcWrap = document.createElement("div");
+        srcWrap.className = "plot-sources";
+
+        const srcLabel = document.createElement("p");
+        srcLabel.className = "plot-sources-label";
+        srcLabel.textContent =
+          axisNames.length > 0 ? `出典（対象軸: ${axisNames.join("、")}）` : "出典";
+        srcWrap.appendChild(srcLabel);
+
+        if (displayDots.length > 0) {
+          const srcUl = document.createElement("ul");
+          srcUl.className = "plot-sources-list";
+          for (const dot of displayDots) {
+            const li = document.createElement("li");
+            li.className = "plot-source-item";
+
+            const titleSpan = document.createElement("span");
+            titleSpan.className = "plot-source-title";
+            titleSpan.textContent = dot.title || "";
+            li.appendChild(titleSpan);
+
+            const metaText = formatDotMeta(dot);
+            if (metaText) {
+              const metaSpan = document.createElement("span");
+              metaSpan.className = "plot-source-meta";
+              metaSpan.textContent = metaText;
+              li.appendChild(metaSpan);
+            }
+
+            srcUl.appendChild(li);
+          }
+          srcWrap.appendChild(srcUl);
+        }
+
+        card.appendChild(srcWrap);
+      }
+    }
+
     // アクションボタン
     const actions = document.createElement("div");
     actions.className = "plot-actions";
@@ -2262,19 +2363,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const onGeneratePlots = () => {
     const generated = generatePlotCandidates(dots, links, plots);
+    // 古い active 候補は置き換える（0件のときも残さず消す。dismissed / adopted は保持）
+    plots = plots.filter((p) => p && p.status !== "active").concat(generated);
+    savePlots(plots);
+    highlightedPlotId = null;
+
     if (generated.length === 0) {
       elements.plotMessage.textContent = "今の点からは候補が作れませんでした";
       elements.plotMessage.hidden = false;
       showSpaceNotice("今の点からは候補が作れませんでした");
-      return;
+    } else {
+      elements.plotMessage.textContent = "";
+      elements.plotMessage.hidden = true;
     }
-    elements.plotMessage.textContent = "";
-    elements.plotMessage.hidden = true;
-
-    // 古い active 候補は置き換える（dismissed / adopted は保持。置き換わったものは却下扱いにしない）
-    plots = plots.filter((p) => p && p.status !== "active").concat(generated);
-    savePlots(plots);
-    highlightedPlotId = null;
     refreshPlotsView();
   };
 
@@ -2325,11 +2426,20 @@ document.addEventListener("DOMContentLoaded", () => {
       (p) => p.dotAId !== targetDot.id && p.dotBId !== targetDot.id
     );
     pins = pins.filter((p) => p.dotId !== targetDot.id);
+    // 削除された点を出典に含む active 候補だけ消す（dismissed / adopted は除外判定のため残す）
+    plots = plots.filter(
+      (p) =>
+        p &&
+        (p.status !== "active" ||
+          !Array.isArray(p.sourceDotIds) ||
+          !p.sourceDotIds.includes(targetDot.id))
+    );
     saveDots(dots);
     saveLinks(links);
     saveRejectedPairs(rejectedPairs);
     saveClosenessPairs(closenessPairs);
     savePins(pins);
+    savePlots(plots);
     renderKeywords(elements.selectedKeywords, elements.keywordPool);
     renderDotsList(elements.dotsList, elements.dotCount, handleDelete);
     refreshSpace(true, false);
