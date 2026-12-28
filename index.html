@@ -19,6 +19,10 @@
         <button type="button" id="reunion-close-btn" class="reunion-close-btn" aria-label="通知を閉じる">×</button>
       </div>
 
+      <div class="space-toolbar">
+        <button type="button" id="plot-generate-btn" class="btn btn-primary space-plot-btn">候補を出す</button>
+      </div>
+
       <div class="space-canvas" id="space-canvas">
         <div class="space-controls" aria-label="空間の操作">
           <button type="button" id="zoom-in-btn" class="space-btn" aria-label="拡大">+</button>
@@ -28,6 +32,7 @@
         <div id="space-notice" class="space-notice" role="status" aria-live="polite" hidden></div>
         <svg id="space-svg" class="space-svg" role="img" aria-label="体験の点の空間">
           <g id="space-links-layer"></g>
+          <g id="space-ghosts-layer"></g>
           <g id="space-dots-layer"></g>
         </svg>
         <p id="space-empty" class="space-placeholder" hidden>登録した体験の点がここに表示されます</p>
@@ -46,6 +51,15 @@
           <span id="candidate-count" class="dot-count">0件</span>
         </div>
         <div id="candidates-list" class="candidates-list"></div>
+      </div>
+
+      <div class="plots-frame" id="plots-panel" aria-label="次に打つ点の候補">
+        <div class="list-header">
+          <h2 class="section-title">次に打つ点の候補</h2>
+          <span id="plot-count" class="dot-count">0件</span>
+        </div>
+        <p id="plot-message" class="plot-message" role="status" aria-live="polite" hidden></p>
+        <div id="plots-list" class="plots-list"></div>
       </div>
     </section>
 

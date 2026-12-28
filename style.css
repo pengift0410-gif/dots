@@ -1019,6 +1019,170 @@ body {
   word-break: break-word;
 }
 
+/* 空間ツールバー（候補を出すボタン） */
+.space-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.space-plot-btn {
+  padding: 8px 16px;
+  font-size: 0.88rem;
+}
+
+/* ゴースト点（次に打つ点の候補） */
+.ghost-node {
+  cursor: pointer;
+}
+
+.ghost-node-halo {
+  fill: none;
+  stroke: #6366f1;
+  stroke-width: 1.5;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ghost-node.is-highlighted .ghost-node-halo {
+  opacity: 0.45;
+}
+
+.ghost-node-circle {
+  fill: rgba(255, 255, 255, 0.72);
+  stroke: #6366f1;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  transition: stroke-width 0.15s ease, fill 0.15s ease;
+}
+
+.ghost-node:hover .ghost-node-circle,
+.ghost-node.is-highlighted .ghost-node-circle {
+  fill: #eef2ff;
+  stroke: #4f46e5;
+  stroke-width: 2.8;
+}
+
+.ghost-node-label {
+  font-size: 11px;
+  fill: #4f46e5;
+  text-anchor: middle;
+  pointer-events: none;
+  font-weight: 600;
+}
+
+/* 次に打つ点の候補エリア */
+.plots-frame {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.plot-message {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background-color: var(--slot-bg);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.plot-message[hidden] {
+  display: none;
+}
+
+.plots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plot-card {
+  border: 1px dashed #a5b4fc;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background-color: var(--surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.plot-card.is-highlighted {
+  border-style: solid;
+  border-color: #4f46e5;
+  background-color: #eef2ff;
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.18);
+}
+
+.plot-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plot-badge {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #4f46e5;
+  background-color: #eef2ff;
+  border: 1px solid #c7d2fe;
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.plot-type-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background-color: var(--slot-bg);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.plot-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plot-axes {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  background-color: var(--slot-bg);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.plot-axis-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plot-axis-lean {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.plot-reason {
+  font-size: 0.84rem;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.plot-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* スマホ対応 */
 @media (max-width: 768px) {
   .app-header {
@@ -1043,7 +1207,8 @@ body {
   .form-frame,
   .list-frame,
   .detail-frame,
-  .candidates-frame {
+  .candidates-frame,
+  .plots-frame {
     padding: 16px;
   }
 

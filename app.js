@@ -6,6 +6,10 @@ const REJECTED_STORAGE_KEY = "dots-rejected";
 const REUNION_STORAGE_KEY = "dots-reunion-shown";
 const CLOSENESS_STORAGE_KEY = "dots-closeness";
 const PINS_STORAGE_KEY = "dots-pins";
+const PLOTS_STORAGE_KEY = "dots-plots";
+const MAX_PLOT_CANDIDATES = 3;
+const AXIS_BIAS_HIGH = 65;
+const AXIS_BIAS_LOW = 35;
 
 // 配置計算（力学シミュレーション）のパラメータ設定
 const LAYOUT_CONFIG = {
@@ -70,14 +74,17 @@ let rejectedPairs = [];
 let reunionShownIds = [];
 let closenessPairs = [];
 let pins = [];
+let plots = [];
 let linkCandidates = [];
 let selectedKeywords = [];
 let selectedDotId = null;
 let selectedLinkId = null;
 let highlightedCandidateKey = null;
+let highlightedPlotId = null;
 let activeReunionMessage = "";
 let spaceNoticeTimer = null;
 let dotPositions = new Map();
+let ghostPositions = new Map();
 let viewBox = { x: -300, y: -220, w: 600, h: 440 };
 
 // 今日の日付をローカルタイムの YYYY-MM-DD で返す
@@ -163,6 +170,372 @@ function loadPins() {
 
 function savePins(data) {
   localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 次に打つ点の候補（dots-plots）の読み書き
+function loadPlots() {
+  return loadJsonArray(PLOTS_STORAGE_KEY);
+}
+
+function savePlots(data) {
+  localStorage.setItem(PLOTS_STORAGE_KEY, JSON.stringify(data));
+}
+
+// 候補の重複判定用署名（キーワードの組み合わせ + 軸の内容）
+function makePlotSignature(keywords, axes) {
+  const kwPart = [...(keywords || [])].sort((a, b) => a.localeCompare(b, "ja")).join("|");
+  const axesPart = Object.entries(axes || {})
+    .sort((a, b) => a[0].localeCompare(b[0], "ja"))
+    .map(([name, val]) => `${name}=${Number(val)}`)
+    .join("|");
+  return `kw:${kwPart}::axes:${axesPart}`;
+}
+
+// 現在表示中（active）の候補だけを返す
+function getActivePlots(plotsData) {
+  return (plotsData || []).filter((p) => p && p.status === "active");
+}
+
+// 次に打つ点の候補を決定的に生成する（最大3件、乱数なし）
+function generatePlotCandidates(dotsData, linksData, existingPlots) {
+  if (!Array.isArray(dotsData) || dotsData.length < 2) {
+    return [];
+  }
+
+  // 表示中（active）と却下済み（dismissed）の署名を除外する
+  const excludedSignatures = new Set();
+  for (const p of existingPlots || []) {
+    if (p && (p.status === "active" || p.status === "dismissed")) {
+      excludedSignatures.add(makePlotSignature(p.keywords, p.axes));
+    }
+  }
+
+  // 既存の全ドットに存在するキーワード2語ペアの集合
+  const existingKwPairs = new Set();
+  for (const dot of dotsData) {
+    const kws = Array.isArray(dot.keywords) ? dot.keywords : [];
+    for (let i = 0; i < kws.length; i++) {
+      for (let j = i + 1; j < kws.length; j++) {
+        if (kws[i] !== kws[j]) {
+          existingKwPairs.add(makePairKey(kws[i], kws[j]));
+        }
+      }
+    }
+  }
+
+  const confirmedPairKeys = new Set(
+    (linksData || []).map((l) => makePairKey(l.dotAId, l.dotBId))
+  );
+
+  // 決定的な順序（日付昇順 → ID昇順）
+  const sortedDots = [...dotsData].sort((a, b) => {
+    const dateCompare = (a.date || "").localeCompare(b.date || "");
+    if (dateCompare !== 0) return dateCompare;
+    return (a.id || "").localeCompare(b.id || "");
+  });
+
+  const seenInRun = new Set();
+  const combinationPool = [];
+
+  // a. 組み合わせ型: 確定線がなく、キーワードを2つ以上共有していない2点から1語ずつ取る
+  for (let i = 0; i < sortedDots.length; i++) {
+    for (let j = i + 1; j < sortedDots.length; j++) {
+      const dotA = sortedDots[i];
+      const dotB = sortedDots[j];
+      const pairKey = makePairKey(dotA.id, dotB.id);
+      if (confirmedPairKeys.has(pairKey)) continue;
+      if (getSharedKeywords(dotA, dotB).length >= 2) continue;
+
+      const kwsA = [...(dotA.keywords || [])].sort((a, b) => a.localeCompare(b, "ja"));
+      const kwsB = [...(dotB.keywords || [])].sort((a, b) => a.localeCompare(b, "ja"));
+
+      for (const kwA of kwsA) {
+        for (const kwB of kwsB) {
+          if (kwA === kwB) continue;
+          const kwPairKey = makePairKey(kwA, kwB);
+          if (existingKwPairs.has(kwPairKey)) continue;
+
+          const keywords = [kwA, kwB];
+          const axes = {};
+          const sig = makePlotSignature(keywords, axes);
+          if (excludedSignatures.has(sig) || seenInRun.has(sig)) continue;
+
+          seenInRun.add(sig);
+          combinationPool.push({
+            type: "combination",
+            keywords,
+            axes,
+            reason: `『${dotA.title}』の『${kwA}』×『${dotB.title}』の『${kwB}』`,
+            sourceDotIds: [dotA.id, dotB.id],
+          });
+        }
+      }
+    }
+  }
+
+  // b. 反転型: 軸を持つ点が2つ以上で平均が65以上または35以下のときに反対側の値を提案する
+  const inversionPool = [];
+  for (const axis of AXES) {
+    const axisDots = sortedDots.filter(
+      (dot) => dot.axes && Object.prototype.hasOwnProperty.call(dot.axes, axis.name)
+    );
+    if (axisDots.length < 2) continue;
+
+    let sum = 0;
+    for (const dot of axisDots) {
+      sum += Number(dot.axes[axis.name]);
+    }
+    const avg = sum / axisDots.length;
+    if (avg < AXIS_BIAS_HIGH && avg > AXIS_BIAS_LOW) continue;
+
+    const invertedValue = Math.round(100 - avg);
+    const axes = { [axis.name]: invertedValue };
+
+    // 対象点のキーワードを使用回数順→名前順で決定的に並べる
+    const kwCounts = new Map();
+    for (const dot of axisDots) {
+      for (const kw of dot.keywords || []) {
+        kwCounts.set(kw, (kwCounts.get(kw) || 0) + 1);
+      }
+    }
+    const sortedKws = Array.from(kwCounts.entries())
+      .sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        return a[0].localeCompare(b[0], "ja");
+      })
+      .map(([kw]) => kw);
+
+    if (sortedKws.length < 2) continue;
+
+    let picked = false;
+    for (let i = 0; i < sortedKws.length && !picked; i++) {
+      for (let j = i + 1; j < sortedKws.length && !picked; j++) {
+        const keywords = [sortedKws[i], sortedKws[j]];
+        const sig = makePlotSignature(keywords, axes);
+        if (excludedSignatures.has(sig) || seenInRun.has(sig)) continue;
+
+        seenInRun.add(sig);
+        inversionPool.push({
+          type: "inversion",
+          keywords,
+          axes,
+          reason: `軸『${axis.name}』は片側に偏っています。反対側ではどうか`,
+          sourceDotIds: axisDots.map((d) => d.id),
+        });
+        picked = true;
+      }
+    }
+  }
+
+  // 組み合わせ型と反転型をバランスよく最大3件選ぶ
+  const selected = [];
+  let cIdx = 0;
+  let iIdx = 0;
+  while (selected.length < MAX_PLOT_CANDIDATES) {
+    let added = false;
+    if (cIdx < combinationPool.length && selected.length < MAX_PLOT_CANDIDATES) {
+      selected.push(combinationPool[cIdx++]);
+      added = true;
+    }
+    if (iIdx < inversionPool.length && selected.length < MAX_PLOT_CANDIDATES) {
+      selected.push(inversionPool[iIdx++]);
+      added = true;
+    }
+    if (!added) break;
+  }
+
+  const nowIso = new Date().toISOString();
+  return selected.map((item) => ({
+    id: generateId(),
+    type: item.type,
+    keywords: item.keywords,
+    axes: item.axes,
+    reason: item.reason,
+    sourceDotIds: item.sourceDotIds,
+    status: "active",
+    createdAt: nowIso,
+  }));
+}
+
+// ゴースト点の位置を計算する（実在の点の現在位置を一切動かさない）
+function computeGhostPositions(activePlots, realDots, realPositions) {
+  const positions = new Map();
+  if (!Array.isArray(activePlots) || activePlots.length === 0) {
+    return positions;
+  }
+
+  // 実在の点は固定ノードとして扱う
+  const fixedNodes = [];
+  for (const dot of realDots || []) {
+    const pos = realPositions.get(dot.id);
+    if (!pos) continue;
+    fixedNodes.push({ dot, x: pos.x, y: pos.y });
+  }
+
+  // ゴーストノードの初期位置を出典点の重心付近（決定的オフセット付き）に置く
+  const ghostNodes = activePlots.map((plot, index) => {
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (const srcId of plot.sourceDotIds || []) {
+      const pos = realPositions.get(srcId);
+      if (pos) {
+        sumX += pos.x;
+        sumY += pos.y;
+        count += 1;
+      }
+    }
+    const baseAngle = index * LAYOUT_CONFIG.initialAngleStep;
+    const baseX = count > 0 ? sumX / count : 0;
+    const baseY = count > 0 ? sumY / count : 0;
+    return {
+      plot,
+      x: baseX + Math.cos(baseAngle) * 56,
+      y: baseY + Math.sin(baseAngle) * 56,
+      vx: 0,
+      vy: 0,
+    };
+  });
+
+  const gCount = ghostNodes.length;
+  const fCount = fixedNodes.length;
+
+  for (let iter = 0; iter < LAYOUT_CONFIG.iterations; iter++) {
+    for (let gi = 0; gi < gCount; gi++) {
+      const gn = ghostNodes[gi];
+      let fx = -gn.x * LAYOUT_CONFIG.centerGravity;
+      let fy = -gn.y * LAYOUT_CONFIG.centerGravity;
+
+      // 実在の点（固定）との力
+      for (let fi = 0; fi < fCount; fi++) {
+        const fn = fixedNodes[fi];
+        let dx = fn.x - gn.x;
+        let dy = fn.y - gn.y;
+        let distSq = dx * dx + dy * dy;
+        if (distSq < 0.0001) {
+          const a = gi * 1.618 + fi + 0.5;
+          dx = Math.cos(a) * 0.01;
+          dy = Math.sin(a) * 0.01;
+          distSq = dx * dx + dy * dy;
+        }
+        const dist = Math.sqrt(distSq);
+        const ux = dx / dist;
+        const uy = dy / dist;
+
+        // 斥力
+        const rep = Math.min(
+          LAYOUT_CONFIG.repulsionStrength / distSq,
+          LAYOUT_CONFIG.repulsionMaxForce
+        );
+        fx -= ux * rep;
+        fy -= uy * rep;
+
+        // 仮キーワードによる引力
+        const sharedKw = countSharedKeywords(gn.plot, fn.dot);
+        if (sharedKw >= 2) {
+          const pull = (dist - LAYOUT_CONFIG.strongLinkDistance) * LAYOUT_CONFIG.strongLinkStrength;
+          fx += ux * pull;
+          fy += uy * pull;
+        } else if (sharedKw === 1) {
+          const pull = (dist - LAYOUT_CONFIG.weakLinkDistance) * LAYOUT_CONFIG.weakLinkStrength;
+          fx += ux * pull;
+          fy += uy * pull;
+        }
+
+        // 仮軸による弱い引力
+        const closeAxes = countCloseSharedAxes(gn.plot, fn.dot);
+        if (closeAxes > 0) {
+          const strength =
+            LAYOUT_CONFIG.axisLinkStrength * (1 + Math.min(closeAxes - 1, 2) * 0.25);
+          const pull = (dist - LAYOUT_CONFIG.axisLinkDistance) * strength;
+          fx += ux * pull;
+          fy += uy * pull;
+        }
+      }
+
+      // 他のゴースト点同士の斥力
+      for (let gj = 0; gj < gCount; gj++) {
+        if (gi === gj) continue;
+        const other = ghostNodes[gj];
+        let dx = other.x - gn.x;
+        let dy = other.y - gn.y;
+        let distSq = dx * dx + dy * dy;
+        if (distSq < 0.0001) {
+          const a = gi * 2.1 + gj;
+          dx = Math.cos(a) * 0.01;
+          dy = Math.sin(a) * 0.01;
+          distSq = dx * dx + dy * dy;
+        }
+        const dist = Math.sqrt(distSq);
+        const rep = Math.min(
+          LAYOUT_CONFIG.repulsionStrength / distSq,
+          LAYOUT_CONFIG.repulsionMaxForce
+        );
+        fx -= (dx / dist) * rep;
+        fy -= (dy / dist) * rep;
+      }
+
+      gn.vx = (gn.vx + fx * LAYOUT_CONFIG.step) * LAYOUT_CONFIG.damping;
+      gn.vy = (gn.vy + fy * LAYOUT_CONFIG.step) * LAYOUT_CONFIG.damping;
+      const speed = Math.sqrt(gn.vx * gn.vx + gn.vy * gn.vy);
+      if (speed > LAYOUT_CONFIG.maxVelocity) {
+        const s = LAYOUT_CONFIG.maxVelocity / speed;
+        gn.vx *= s;
+        gn.vy *= s;
+      }
+      gn.x += gn.vx;
+      gn.y += gn.vy;
+    }
+
+    // 実在の点（固定）との最小距離を保つ（ゴースト側だけ動かす）
+    for (let gi = 0; gi < gCount; gi++) {
+      const gn = ghostNodes[gi];
+      for (let fi = 0; fi < fCount; fi++) {
+        const fn = fixedNodes[fi];
+        let dx = gn.x - fn.x;
+        let dy = gn.y - fn.y;
+        let dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < LAYOUT_CONFIG.minDistance) {
+          if (dist < 0.0001) {
+            const a = gi * 1.618 + fi + 0.7;
+            dx = Math.cos(a);
+            dy = Math.sin(a);
+            dist = 1;
+          }
+          const push = LAYOUT_CONFIG.minDistance - dist;
+          gn.x += (dx / dist) * push;
+          gn.y += (dy / dist) * push;
+        }
+      }
+    }
+
+    // ゴースト同士の最小距離を保つ
+    for (let i = 0; i < gCount; i++) {
+      for (let j = i + 1; j < gCount; j++) {
+        let dx = ghostNodes[j].x - ghostNodes[i].x;
+        let dy = ghostNodes[j].y - ghostNodes[i].y;
+        let dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < LAYOUT_CONFIG.minDistance) {
+          if (dist < 0.0001) {
+            const a = i * 1.618 + j + 0.3;
+            dx = Math.cos(a);
+            dy = Math.sin(a);
+            dist = 1;
+          }
+          const push = (LAYOUT_CONFIG.minDistance - dist) * 0.5;
+          ghostNodes[i].x -= (dx / dist) * push;
+          ghostNodes[i].y -= (dy / dist) * push;
+          ghostNodes[j].x += (dx / dist) * push;
+          ghostNodes[j].y += (dy / dist) * push;
+        }
+      }
+    }
+  }
+
+  for (const gn of ghostNodes) {
+    positions.set(gn.plot.id, { x: gn.x, y: gn.y });
+  }
+  return positions;
 }
 
 // ドラッグで離した位置から最も近い別の点を探す（近さの記録用）
@@ -1044,6 +1417,148 @@ function renderSpaceDots(svgEl, layerEl, emptyEl, onDotPointerDown) {
   }
 }
 
+// 空間エリアに SVG でゴースト点（次に打つ点の候補）を描画する
+function renderSpaceGhosts(layerEl, activePlots, onClickGhost) {
+  layerEl.innerHTML = "";
+  for (let i = 0; i < activePlots.length; i++) {
+    const plot = activePlots[i];
+    const pos = ghostPositions.get(plot.id);
+    if (!pos) continue;
+
+    const classes = ["ghost-node"];
+    if (plot.id === highlightedPlotId) classes.push("is-highlighted");
+
+    const g = document.createElementNS(SVG_NS, "g");
+    g.setAttribute("class", classes.join(" "));
+    g.setAttribute("transform", `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)})`);
+    g.dataset.plotId = plot.id;
+
+    const halo = document.createElementNS(SVG_NS, "circle");
+    halo.setAttribute("class", "ghost-node-halo");
+    halo.setAttribute("r", String(DOT_RADIUS + 6));
+
+    const circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("class", "ghost-node-circle");
+    circle.setAttribute("r", String(DOT_RADIUS));
+
+    const label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("class", "ghost-node-label");
+    label.setAttribute("y", String(DOT_RADIUS + 16));
+    label.textContent = `候補${i + 1}`;
+
+    g.appendChild(halo);
+    g.appendChild(circle);
+    g.appendChild(label);
+
+    g.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClickGhost(plot.id);
+    });
+
+    layerEl.appendChild(g);
+  }
+}
+
+// 次に打つ点の候補エリアを描画する
+function renderPlotsList(container, countEl, activePlots, onAdoptPlot, onDismissPlot) {
+  container.innerHTML = "";
+  countEl.textContent = `${activePlots.length}件`;
+
+  if (activePlots.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "list-empty";
+    empty.textContent = "「候補を出す」ボタンを押すと、次に打つ点の候補がここに表示されます。";
+    container.appendChild(empty);
+    return;
+  }
+
+  for (let i = 0; i < activePlots.length; i++) {
+    const plot = activePlots[i];
+    const card = document.createElement("div");
+    card.className =
+      plot.id === highlightedPlotId ? "plot-card is-highlighted" : "plot-card";
+    card.dataset.plotId = plot.id;
+
+    const header = document.createElement("div");
+    header.className = "plot-card-header";
+
+    const numBadge = document.createElement("span");
+    numBadge.className = "plot-badge";
+    numBadge.textContent = `候補${i + 1}`;
+
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "plot-type-badge";
+    typeBadge.textContent = plot.type === "inversion" ? "反転" : "組み合わせ";
+
+    header.appendChild(numBadge);
+    header.appendChild(typeBadge);
+    card.appendChild(header);
+
+    // 仮キーワード
+    if (Array.isArray(plot.keywords) && plot.keywords.length > 0) {
+      const kwWrap = document.createElement("div");
+      kwWrap.className = "plot-keywords";
+      for (const kw of plot.keywords) {
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = kw;
+        kwWrap.appendChild(chip);
+      }
+      card.appendChild(kwWrap);
+    }
+
+    // 仮軸（あれば）
+    const axesEntries = plot.axes ? Object.entries(plot.axes) : [];
+    if (axesEntries.length > 0) {
+      const axesUl = document.createElement("ul");
+      axesUl.className = "plot-axes";
+      for (const [axisName, value] of axesEntries) {
+        const li = document.createElement("li");
+        li.className = "plot-axis-item";
+
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = axisName;
+        const leanSpan = document.createElement("span");
+        leanSpan.className = "plot-axis-lean";
+        leanSpan.textContent = formatAxisLean(axisName, value);
+
+        li.appendChild(nameSpan);
+        li.appendChild(leanSpan);
+        axesUl.appendChild(li);
+      }
+      card.appendChild(axesUl);
+    }
+
+    // 根拠
+    const reasonEl = document.createElement("p");
+    reasonEl.className = "plot-reason";
+    reasonEl.textContent = plot.reason || "";
+    card.appendChild(reasonEl);
+
+    // アクションボタン
+    const actions = document.createElement("div");
+    actions.className = "plot-actions";
+
+    const adoptBtn = document.createElement("button");
+    adoptBtn.type = "button";
+    adoptBtn.className = "btn btn-primary";
+    adoptBtn.textContent = "この候補で点を打つ";
+    adoptBtn.addEventListener("click", () => onAdoptPlot(plot));
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "btn btn-secondary";
+    dismissBtn.textContent = "却下";
+    dismissBtn.addEventListener("click", () => onDismissPlot(plot));
+
+    actions.appendChild(adoptBtn);
+    actions.appendChild(dismissBtn);
+    card.appendChild(actions);
+
+    container.appendChild(card);
+  }
+}
+
 // 空間エリアに SVG で候補線（破線）と確定線（実線）を描画する
 function renderSpaceLinks(layerEl, onClickCandidate, onClickConfirmedLink) {
   layerEl.innerHTML = "";
@@ -1497,9 +2012,14 @@ document.addEventListener("DOMContentLoaded", () => {
     dotCount: document.getElementById("dot-count"),
     spaceSvg: document.getElementById("space-svg"),
     spaceLinksLayer: document.getElementById("space-links-layer"),
+    spaceGhostsLayer: document.getElementById("space-ghosts-layer"),
     spaceDotsLayer: document.getElementById("space-dots-layer"),
     spaceEmpty: document.getElementById("space-empty"),
     spaceNotice: document.getElementById("space-notice"),
+    plotGenerateBtn: document.getElementById("plot-generate-btn"),
+    plotsList: document.getElementById("plots-list"),
+    plotCount: document.getElementById("plot-count"),
+    plotMessage: document.getElementById("plot-message"),
     zoomInBtn: document.getElementById("zoom-in-btn"),
     zoomOutBtn: document.getElementById("zoom-out-btn"),
     zoomResetBtn: document.getElementById("zoom-reset-btn"),
@@ -1522,6 +2042,7 @@ document.addEventListener("DOMContentLoaded", () => {
   reunionShownIds = loadReunionShownIds();
   closenessPairs = loadClosenessPairs();
   pins = loadPins();
+  plots = loadPlots();
 
   const showSpaceNotice = (message) => {
     if (!elements.spaceNotice) return;
@@ -1674,6 +2195,91 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshSpace(false, false);
   };
 
+  const onClickGhost = (plotId) => {
+    highlightedPlotId = plotId;
+    const activePlots = getActivePlots(plots);
+    renderSpaceGhosts(elements.spaceGhostsLayer, activePlots, onClickGhost);
+    renderPlotsList(elements.plotsList, elements.plotCount, activePlots, onAdoptPlot, onDismissPlot);
+    const card = elements.plotsList.querySelector(`[data-plot-id="${CSS.escape(plotId)}"]`);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+
+  const onAdoptPlot = (plot) => {
+    // 仮キーワードと仮軸を登録フォームへセット
+    selectedKeywords = Array.isArray(plot.keywords) ? [...new Set(plot.keywords)] : [];
+    renderKeywords(elements.selectedKeywords, elements.keywordPool);
+
+    AXES.forEach((axis, index) => {
+      const checkbox = document.getElementById(`axis-check-${index}`);
+      const slider = document.getElementById(`axis-slider-${index}`);
+      const valueLabel = document.getElementById(`axis-value-${index}`);
+      if (!checkbox || !slider || !valueLabel) return;
+
+      if (plot.axes && Object.prototype.hasOwnProperty.call(plot.axes, axis.name)) {
+        const val = String(Math.round(Number(plot.axes[axis.name])));
+        checkbox.checked = true;
+        slider.disabled = false;
+        slider.value = val;
+        valueLabel.textContent = val;
+        checkbox.closest(".axis-row")?.classList.remove("is-disabled");
+      } else {
+        checkbox.checked = false;
+        slider.disabled = true;
+        slider.value = "50";
+        valueLabel.textContent = "50";
+        checkbox.closest(".axis-row")?.classList.add("is-disabled");
+      }
+    });
+
+    // 採用済みに変更して候補から消す
+    plots = plots.map((p) => (p.id === plot.id ? { ...p, status: "adopted" } : p));
+    savePlots(plots);
+    if (highlightedPlotId === plot.id) highlightedPlotId = null;
+    refreshPlotsView();
+
+    elements.form.scrollIntoView({ behavior: "smooth", block: "start" });
+    elements.titleInput.focus();
+  };
+
+  const onDismissPlot = (plot) => {
+    plots = plots.map((p) => (p.id === plot.id ? { ...p, status: "dismissed" } : p));
+    savePlots(plots);
+    if (highlightedPlotId === plot.id) highlightedPlotId = null;
+    refreshPlotsView();
+  };
+
+  const refreshPlotsView = () => {
+    const activePlots = getActivePlots(plots);
+    if (highlightedPlotId && !activePlots.some((p) => p.id === highlightedPlotId)) {
+      highlightedPlotId = null;
+    }
+    ghostPositions = computeGhostPositions(activePlots, dots, dotPositions);
+    renderSpaceGhosts(elements.spaceGhostsLayer, activePlots, onClickGhost);
+    renderPlotsList(elements.plotsList, elements.plotCount, activePlots, onAdoptPlot, onDismissPlot);
+  };
+
+  const onGeneratePlots = () => {
+    const generated = generatePlotCandidates(dots, links, plots);
+    if (generated.length === 0) {
+      elements.plotMessage.textContent = "今の点からは候補が作れませんでした";
+      elements.plotMessage.hidden = false;
+      showSpaceNotice("今の点からは候補が作れませんでした");
+      return;
+    }
+    elements.plotMessage.textContent = "";
+    elements.plotMessage.hidden = true;
+
+    // 古い active 候補は置き換える（dismissed / adopted は保持。置き換わったものは却下扱いにしない）
+    plots = plots.filter((p) => p && p.status !== "active").concat(generated);
+    savePlots(plots);
+    highlightedPlotId = null;
+    refreshPlotsView();
+  };
+
+  elements.plotGenerateBtn.addEventListener("click", onGeneratePlots);
+
   const refreshSpace = (fitView = false, checkReunion = false) => {
     if (selectedDotId && !dots.some((d) => d.id === selectedDotId)) {
       selectedDotId = null;
@@ -1701,6 +2307,7 @@ document.addEventListener("DOMContentLoaded", () => {
       onConfirmLink,
       onRejectCandidate
     );
+    refreshPlotsView();
     if (fitView) {
       resetViewToFit(elements.spaceSvg);
     }
@@ -1760,7 +2367,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   elements.spaceSvg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest(".dot-node") || e.target.closest(".link-group")) return;
+    if (
+      e.target.closest(".dot-node") ||
+      e.target.closest(".link-group") ||
+      e.target.closest(".ghost-node")
+    ) {
+      return;
+    }
     panState = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -1875,10 +2488,16 @@ document.addEventListener("DOMContentLoaded", () => {
     panState = null;
 
     // ドラッグではなく背景をクリックした場合は選択を解除する
-    if (!wasDragged && !e.target.closest(".dot-node") && !e.target.closest(".link-group")) {
+    if (
+      !wasDragged &&
+      !e.target.closest(".dot-node") &&
+      !e.target.closest(".link-group") &&
+      !e.target.closest(".ghost-node")
+    ) {
       selectedDotId = null;
       selectedLinkId = null;
       highlightedCandidateKey = null;
+      highlightedPlotId = null;
       renderSpaceLinks(elements.spaceLinksLayer, onClickCandidateLine, onClickConfirmedLine);
       renderSpaceDots(elements.spaceSvg, elements.spaceDotsLayer, elements.spaceEmpty, onDotPointerDown);
       renderDetailPanel(elements.detailContent, detailHandlers);
@@ -1888,6 +2507,7 @@ document.addEventListener("DOMContentLoaded", () => {
         onConfirmLink,
         onRejectCandidate
       );
+      refreshPlotsView();
     }
   };
 
